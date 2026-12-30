@@ -65,4 +65,4 @@ jobs:
         run: |
           APK=$(find src/V2rayNG/app/build/outputs/apk -name '*arm64-v8a*.apk' | head -n1)
           cp "$APK" PersianV2Ray.apk
-          gh release create "build-$GITHUB_RUN_NUMBER" PersianV2Ray.apk -R "$GITHUB_https://github.com/dshmousavi123-gif/PersianV2RaySITORY" --title "Persian V2Ray $GITHUB_RUN_NUMBER" --notes "Based on v2rayNG $TAG (GPL-3.0): https://github.com/2dust/v2rayNG"
+          gh release create "build-$GITHUB_RUN_NUMBER" PersianV2Ray.apk -R $GITHUB_REPOSITORY" --title "Persian V2Ray $GITHUB_RUN_NUMBER" --notes "Based on v2rayNG $TAG (GPL-3.0): https://github.com/2dust/v2rayNG"
