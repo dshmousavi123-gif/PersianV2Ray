@@ -12,9 +12,10 @@ import android.graphics.BitmapFactory
 import android.net.Uri
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
+import android.os.Build
 import android.os.SystemClock
-import android.telephony.PhoneStateListener
 import android.telephony.SignalStrength
+import android.telephony.TelephonyCallback
 import android.telephony.TelephonyManager
 import android.os.Bundle
 import androidx.activity.ComponentActivity
@@ -102,15 +103,21 @@ private val skins = listOf(
 )
 data class PhoneNetworkState(val technology: String = "در حال بررسی", val signal: String = "نامشخص", val level: Int = 0, val transport: String = "در حال بررسی")
 
+private const val PHONE_PERMISSION_REQUIRED = "برای نمایش قدرت آنتن، مجوز تلفن لازم است"
+
 class MainActivity : ComponentActivity() {
     private val phoneState = mutableStateOf(PhoneNetworkState())
     private var telephonyManager: TelephonyManager? = null
-    private var signalListener: PhoneStateListener? = null
+    private var signalCallback: TelephonyCallback? = null
     private var pendingVpnConfig: String? = null
     private val phonePermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         refreshPhoneNetwork(granted)
     }
-    private fun refreshPhoneNetwork(hasPermission: Boolean = ActivityCompat.checkSelfPermission(this, Manifest.permission.READ_PHONE_STATE) == PackageManager.PERMISSION_GRANTED) {
+
+    private fun refreshPhoneNetwork(
+        hasPermission: Boolean = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+            ActivityCompat.checkSelfPermission(this, Manifest.permission.READ_PHONE_STATE) == PackageManager.PERMISSION_GRANTED
+    ) {
         val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
         val caps = cm.getNetworkCapabilities(cm.activeNetwork)
         val transport = when {
@@ -119,57 +126,64 @@ class MainActivity : ComponentActivity() {
             caps?.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) == true -> "اترنت"
             else -> "بدون اتصال"
         }
-        var technology = "نامشخص"
-        var signal = "برای نمایش قدرت آنتن، مجوز تلفن لازم است"
-        var level = 0
-        if (hasPermission) {
-            try {
-                signalListener?.let { previous ->
-                    telephonyManager?.listen(previous, PhoneStateListener.LISTEN_NONE)
-                }
-                signalListener = null
-                val tm = getSystemService(Context.TELEPHONY_SERVICE) as TelephonyManager
-                telephonyManager = tm
-                technology = if (transport == "وای‌فای") "وای‌فای" else networkTypeName(tm.dataNetworkType)
-                val listener = object : PhoneStateListener() {
-                    override fun onSignalStrengthsChanged(s: SignalStrength?) {
-                        super.onSignalStrengthsChanged(s)
-                        if (s != null) {
-                            val l = s.level.coerceIn(0, 4)
+        clearSignalCallback()
+        val technology = transport
+        when {
+            transport != "شبکه موبایل" -> {
+                phoneState.value = PhoneNetworkState(technology, "فقط برای شبکهٔ موبایل", 0, transport)
+            }
+            Build.VERSION.SDK_INT < Build.VERSION_CODES.S -> {
+                phoneState.value = PhoneNetworkState(technology, "نمایش سیگنال به Android 12 یا بالاتر نیاز دارد", 0, transport)
+            }
+            !hasPermission -> {
+                phoneState.value = PhoneNetworkState(technology, PHONE_PERMISSION_REQUIRED, 0, transport)
+            }
+            else -> {
+                try {
+                    val manager = getSystemService(Context.TELEPHONY_SERVICE) as TelephonyManager
+                    telephonyManager = manager
+                    val callback = object : TelephonyCallback(), TelephonyCallback.SignalStrengthsListener {
+                        override fun onSignalStrengthsChanged(signalStrength: SignalStrength) {
+                            val level = signalStrength.level.coerceIn(0, 4)
                             phoneState.value = phoneState.value.copy(
-                                signal = when (l) { 4 -> "عالی"; 3 -> "خوب"; 2 -> "متوسط"; 1 -> "ضعیف"; else -> "بسیار ضعیف" },
-                                level = l
+                                signal = when (level) {
+                                    4 -> "عالی"
+                                    3 -> "خوب"
+                                    2 -> "متوسط"
+                                    1 -> "ضعیف"
+                                    else -> "بسیار ضعیف"
+                                },
+                                level = level
                             )
                         }
                     }
+                    phoneState.value = PhoneNetworkState(technology, "در حال دریافت قدرت آنتن…", 0, transport)
+                    manager.registerTelephonyCallback(mainExecutor, callback)
+                    signalCallback = callback
+                } catch (_: SecurityException) {
+                    phoneState.value = PhoneNetworkState(technology, "دسترسی داده نشد", 0, transport)
+                } catch (_: Exception) {
+                    phoneState.value = PhoneNetworkState(technology, "قدرت آنتن در دسترس نیست", 0, transport)
                 }
-                signalListener = listener
-                @Suppress("DEPRECATION")
-                tm.listen(listener, PhoneStateListener.LISTEN_SIGNAL_STRENGTHS)
-                phoneState.value = PhoneNetworkState(technology, signal, level, transport)
-            } catch (_: SecurityException) {
-                phoneState.value = PhoneNetworkState(technology, "دسترسی داده نشد", 0, transport)
-            } catch (_: Exception) {
-                phoneState.value = PhoneNetworkState(technology, "نامشخص", 0, transport)
             }
-        } else {
-            phoneState.value = PhoneNetworkState(technology, signal, level, transport)
         }
     }
-    private fun networkTypeName(type: Int): String = when (type) {
-        TelephonyManager.NETWORK_TYPE_LTE -> "4G LTE"
-        TelephonyManager.NETWORK_TYPE_NR -> "5G"
-        TelephonyManager.NETWORK_TYPE_HSPAP, TelephonyManager.NETWORK_TYPE_HSPA, TelephonyManager.NETWORK_TYPE_HSUPA,
-        TelephonyManager.NETWORK_TYPE_HSDPA, TelephonyManager.NETWORK_TYPE_UMTS -> "3G"
-        TelephonyManager.NETWORK_TYPE_EDGE, TelephonyManager.NETWORK_TYPE_GPRS, TelephonyManager.NETWORK_TYPE_CDMA,
-        TelephonyManager.NETWORK_TYPE_1xRTT -> "2G"
-        TelephonyManager.NETWORK_TYPE_IWLAN -> "وای‌فای (IWLAN)"
-        TelephonyManager.NETWORK_TYPE_UNKNOWN -> "نامشخص"
-        else -> "شبکه موبایل"
+
+    private fun clearSignalCallback() {
+        val callback = signalCallback ?: return
+        signalCallback = null
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            telephonyManager?.unregisterTelephonyCallback(callback)
+        }
     }
-    override fun onResume() { super.onResume(); refreshPhoneNetwork() }
+
+    override fun onResume() {
+        super.onResume()
+        refreshPhoneNetwork()
+    }
+
     override fun onDestroy() {
-        signalListener?.let { telephonyManager?.listen(it, PhoneStateListener.LISTEN_NONE) }
+        clearSignalCallback()
         super.onDestroy()
     }
 
@@ -222,7 +236,11 @@ class MainActivity : ComponentActivity() {
                     startService(Intent(this, PersianVpnService::class.java).setAction(PersianVpnService.ACTION_STOP))
                 },
                 networkState = phoneState.value,
-                onRequestPhonePermission = { phonePermission.launch(Manifest.permission.READ_PHONE_STATE) }
+                onRequestPhonePermission = {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                        phonePermission.launch(Manifest.permission.READ_PHONE_STATE)
+                    }
+                }
             )
         }
     }
@@ -1175,7 +1193,7 @@ private fun NetworkStatusCard(state: PhoneNetworkState, skin: Skin, onRequestPer
             }
             Spacer(Modifier.height(4.dp))
             Text("مسیر اینترنت: ${state.transport}", color = if (skin.dark) Color.LightGray else Color(0xFF52645A), fontSize = 11.sp)
-            if (state.signal.startsWith("برای نمایش")) {
+            if (state.signal == PHONE_PERMISSION_REQUIRED) {
                 TextButton(onClick = onRequestPermission) { Text("اجازه نمایش قدرت آنتن", color = skin.accent, fontSize = 11.sp) }
             }
             Text("این شاخص قدرت سیگنال رادیویی موبایل است؛ در وای‌فای معیار کیفیت، وضعیت اتصال وای‌فای است.", color = if (skin.dark) Color.Gray else Color(0xFF78877F), fontSize = 9.sp)
