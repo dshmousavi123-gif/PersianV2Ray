@@ -393,9 +393,9 @@ private fun PersianV2RayApp(
                         }
                         Spacer(Modifier.height(14.dp))
                         Row(horizontalArrangement = Arrangement.spacedBy(9.dp)) {
-                            StatCard("دانلود", "—", "Mbps", skin, Modifier.weight(1f))
-                            StatCard("آپلود", "—", "Mbps", skin, Modifier.weight(1f))
-                            StatCard("پینگ", "—", "ms", skin, Modifier.weight(1f))
+                            StatCard("دانلود", "—", "مگابیت/ثانیه", skin, Modifier.weight(1f))
+                            StatCard("آپلود", "—", "مگابیت/ثانیه", skin, Modifier.weight(1f))
+                            StatCard("پینگ", "—", "میلی‌ثانیه", skin, Modifier.weight(1f))
                         }
                         Spacer(Modifier.height(10.dp))
                         NetworkStatusCard(networkState, skin, onRequestPhonePermission)
