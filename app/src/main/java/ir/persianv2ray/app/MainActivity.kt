@@ -12,6 +12,7 @@ import android.graphics.BitmapFactory
 import android.net.Uri
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
+import android.os.SystemClock
 import android.telephony.PhoneStateListener
 import android.telephony.SignalStrength
 import android.telephony.TelephonyManager
@@ -72,6 +73,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.foundation.text.KeyboardOptions
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import com.google.zxing.BarcodeFormat
@@ -81,6 +83,7 @@ import com.google.zxing.MultiFormatReader
 import com.google.zxing.RGBLuminanceSource
 import com.google.zxing.common.HybridBinarizer
 import ir.persianv2ray.app.vpn.ConfigParser
+import ir.persianv2ray.app.vpn.formatConnectionDuration
 import ir.persianv2ray.app.vpn.PersianVpnService
 import ir.persianv2ray.app.vpn.ServerConnectivityTester
 import ir.persianv2ray.app.vpn.ServerProfile
@@ -321,6 +324,14 @@ private fun PersianV2RayApp(
     var profiles by remember { mutableStateOf<List<ServerProfile>>(emptyList()) }
     var selectedProfileId by remember { mutableStateOf<String?>(null) }
     val vpnState by VpnState.state.collectAsState()
+    var elapsedRealtime by remember { mutableLongStateOf(SystemClock.elapsedRealtime()) }
+    LaunchedEffect(vpnState.connectedAt) {
+        while (vpnState.connectedAt != null) {
+            elapsedRealtime = SystemClock.elapsedRealtime()
+            delay(1_000)
+        }
+        elapsedRealtime = SystemClock.elapsedRealtime()
+    }
     LaunchedEffect(profileStore) {
         try {
             val saved = withContext(Dispatchers.IO) {
@@ -426,6 +437,15 @@ private fun PersianV2RayApp(
                                         color = if (skin.dark) Color.LightGray else Color(0xFF52645A),
                                         fontSize = 11.sp
                                     )
+                                }
+                                vpnState.connectedAt?.let { startedAt ->
+                                    if (connected) {
+                                        Text(
+                                            "مدت اتصال: ${formatConnectionDuration(startedAt, elapsedRealtime)}",
+                                            color = if (skin.dark) Color.LightGray else Color(0xFF52645A),
+                                            fontSize = 11.sp
+                                        )
+                                    }
                                 }
                             }
                         }
