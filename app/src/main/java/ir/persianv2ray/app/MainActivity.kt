@@ -502,6 +502,7 @@ private fun PersianV2RayApp(
                                         connected = connected && profile.id == selectedProfile?.id,
                                         profileInUse = profile.id == selectedProfile?.id &&
                                             vpnState.status !in setOf(VpnStatus.DISCONNECTED, VpnStatus.ERROR),
+                                        operationPending = importing,
                                         onSelect = {
                                             if (profile.id != selectedProfileId &&
                                                 vpnState.status !in setOf(VpnStatus.DISCONNECTED, VpnStatus.ERROR)
@@ -883,35 +884,36 @@ private fun PersianV2RayApp(
                                     TextButton(
                                         enabled = !importing,
                                         onClick = {
-                                        if (profile.id == selectedProfile?.id &&
-                                            vpnState.status !in setOf(VpnStatus.DISCONNECTED, VpnStatus.ERROR)
-                                        ) {
-                                            message = "ابتدا اتصال این سرور را قطع کنید."
-                                        } else {
-                                            importing = true
-                                            scope.launch {
-                                                try {
-                                                    val updated = withContext(Dispatchers.IO) {
-                                                        profileStore.remove(profile.id)
-                                                        profileStore.load()
-                                                    }
-                                                    profiles = updated
-                                                    if (selectedProfileId == profile.id) {
-                                                        selectedProfileId = profiles.firstOrNull()?.id
-                                                        withContext(Dispatchers.IO) {
-                                                            profileStore.setSelectedId(selectedProfileId)
+                                            if (profile.id == selectedProfile?.id &&
+                                                vpnState.status !in setOf(VpnStatus.DISCONNECTED, VpnStatus.ERROR)
+                                            ) {
+                                                message = "ابتدا اتصال این سرور را قطع کنید."
+                                            } else {
+                                                importing = true
+                                                scope.launch {
+                                                    try {
+                                                        val updated = withContext(Dispatchers.IO) {
+                                                            profileStore.remove(profile.id)
+                                                            profileStore.load()
                                                         }
+                                                        profiles = updated
+                                                        if (selectedProfileId == profile.id) {
+                                                            selectedProfileId = profiles.firstOrNull()?.id
+                                                            withContext(Dispatchers.IO) {
+                                                                profileStore.setSelectedId(selectedProfileId)
+                                                            }
+                                                        }
+                                                        message = "سرور حذف شد."
+                                                        profilePendingDeletion = null
+                                                    } catch (_: Exception) {
+                                                        message = "حذف سرور انجام نشد."
+                                                    } finally {
+                                                        importing = false
                                                     }
-                                                    message = "سرور حذف شد."
-                                                    profilePendingDeletion = null
-                                                } catch (_: Exception) {
-                                                    message = "حذف سرور انجام نشد."
-                                                } finally {
-                                                    importing = false
                                                 }
                                             }
                                         }
-                                    }) { Text(if (importing) "در حال ذخیره…" else "حذف") }
+                                    ) { Text(if (importing) "در حال ذخیره…" else "حذف") }
                                 },
                                 dismissButton = {
                                     TextButton(onClick = { profilePendingDeletion = null }) { Text("انصراف") }
@@ -951,6 +953,7 @@ private fun ServerRow(
     selected: Boolean,
     connected: Boolean,
     profileInUse: Boolean,
+    operationPending: Boolean,
     onSelect: () -> Unit,
     onToggleFavorite: () -> Unit,
     onEdit: () -> Unit,
@@ -1011,6 +1014,7 @@ private fun ServerRow(
                         leadingIcon = {
                             Icon(if (profile.favorite) Icons.Default.StarBorder else Icons.Default.Star, null)
                         },
+                        enabled = !operationPending,
                         onClick = {
                             menuExpanded = false
                             onToggleFavorite()
@@ -1019,7 +1023,7 @@ private fun ServerRow(
                     DropdownMenuItem(
                         text = { Text("ویرایش مشخصات و کانفیگ") },
                         leadingIcon = { Icon(Icons.Default.Edit, null) },
-                        enabled = !profileInUse,
+                        enabled = !profileInUse && !operationPending,
                         onClick = {
                             menuExpanded = false
                             onEdit()
@@ -1045,6 +1049,7 @@ private fun ServerRow(
                         DropdownMenuItem(
                             text = { Text("حذف سرور") },
                             leadingIcon = { Icon(Icons.Default.Delete, null) },
+                            enabled = !operationPending,
                             onClick = {
                                 menuExpanded = false
                                 onDelete()
