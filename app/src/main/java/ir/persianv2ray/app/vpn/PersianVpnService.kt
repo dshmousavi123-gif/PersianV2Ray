@@ -9,8 +9,11 @@ import android.content.pm.PackageManager.NameNotFoundException
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
+import android.net.NetworkRequest
 import android.net.VpnService
 import android.os.Build
+import android.os.Handler
+import android.os.HandlerThread
 import android.os.IBinder
 import android.os.ParcelFileDescriptor
 import android.system.OsConstants
@@ -58,6 +61,7 @@ class PersianVpnService : VpnService(), PlatformInterface, CommandServerHandler 
     private val connectivityManager by lazy { checkNotNull(getSystemService<ConnectivityManager>()) }
     private var interfaceUpdateListener: io.nekohasekai.libbox.InterfaceUpdateListener? = null
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
+    private var networkMonitorThread: HandlerThread? = null
 
     override fun onBind(intent: Intent?): IBinder? = super.onBind(intent)
 
@@ -179,6 +183,8 @@ class PersianVpnService : VpnService(), PlatformInterface, CommandServerHandler 
     override fun onDestroy() {
         closeEngine()
         serviceScope.cancel()
+        networkMonitorThread?.quitSafely()
+        networkMonitorThread = null
         if (VpnState.state.value.status != VpnStatus.ERROR) VpnState.state.value = VpnUiState()
         super.onDestroy()
     }
@@ -307,7 +313,22 @@ class PersianVpnService : VpnService(), PlatformInterface, CommandServerHandler 
             }
         }
         networkCallback = callback
-        connectivityManager.registerDefaultNetworkCallback(callback)
+        val request = NetworkRequest.Builder()
+            .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+            .addCapability(NetworkCapabilities.NET_CAPABILITY_NOT_RESTRICTED)
+            .build()
+        val thread = networkMonitorThread ?: HandlerThread("vpn-network-monitor").apply {
+            start()
+            networkMonitorThread = this
+        }
+        val handler = Handler(thread.looper)
+        when {
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.S ->
+                connectivityManager.registerBestMatchingNetworkCallback(request, callback, handler)
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.P ->
+                connectivityManager.requestNetwork(request, callback, handler)
+            else -> connectivityManager.registerDefaultNetworkCallback(callback, handler)
+        }
         connectivityManager.activeNetwork?.let { updateDefaultInterface(it, listener) }
     }
 
@@ -323,6 +344,7 @@ class PersianVpnService : VpnService(), PlatformInterface, CommandServerHandler 
         val interfaces = connectivityManager.allNetworks.mapNotNull { network ->
             val properties = connectivityManager.getLinkProperties(network) ?: return@mapNotNull null
             val capabilities = connectivityManager.getNetworkCapabilities(network) ?: return@mapNotNull null
+            if (capabilities.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) return@mapNotNull null
             val name = properties.interfaceName ?: return@mapNotNull null
             val systemInterface = systemInterfaces.firstOrNull { it.name == name } ?: return@mapNotNull null
             LibboxNetworkInterface().apply {
@@ -369,6 +391,7 @@ class PersianVpnService : VpnService(), PlatformInterface, CommandServerHandler 
         if (interfaceUpdateListener !== listener) return
         val properties = network?.let(connectivityManager::getLinkProperties)
         val capabilities = network?.let(connectivityManager::getNetworkCapabilities)
+        if (capabilities?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) == true) return
         val name = properties?.interfaceName.orEmpty()
         val index = try {
             java.net.NetworkInterface.getByName(name)?.index ?: 0
