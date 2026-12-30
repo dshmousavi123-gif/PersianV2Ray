@@ -36,6 +36,12 @@ jobs:
           ref: v1.14.12
           path: sing-box
 
+      - name: بازیابی AAR از cache
+        uses: actions/cache@v4
+        with:
+          path: app/libs/libbox.aar
+          key: libbox-android-v1.14.12-ndk28-go1.26
+
       - name: نصب Go موردنیاز sing-box
         uses: actions/setup-go@v6
         with:
@@ -50,14 +56,16 @@ jobs:
       - name: ساخت AAR رسمی Libbox
         working-directory: sing-box
         run: |
-          sdkmanager --install "ndk;28.0.13004108"
-          export PATH="$(go env GOPATH)/bin:$PATH"
-          go install github.com/sagernet/gomobile/cmd/gomobile@v0.1.13
-          go install github.com/sagernet/gomobile/cmd/gobind@v0.1.13
-          gomobile init
-          go run ./cmd/internal/build_libbox -target android
-          mkdir -p ../app/libs
-          cp libbox.aar ../app/libs/libbox.aar
+          if [ ! -f ../app/libs/libbox.aar ]; then
+            sdkmanager --install "ndk;28.0.13004108"
+            export PATH="$(go env GOPATH)/bin:$PATH"
+            go install github.com/sagernet/gomobile/cmd/gomobile@v0.1.13
+            go install github.com/sagernet/gomobile/cmd/gobind@v0.1.13
+            gomobile init
+            go run ./cmd/internal/build_libbox -target android
+            mkdir -p ../app/libs
+            cp libbox.aar ../app/libs/libbox.aar
+          fi
 
       - name: اجرای آزمون‌ها و ساخت APK
         run: gradle --no-daemon :app:testDebugUnitTest :app:assembleDebug
