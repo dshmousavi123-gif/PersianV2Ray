@@ -247,6 +247,9 @@ private fun decodeQrFromImage(context: Context, uri: Uri): String {
     }
 }
 
+private const val MAX_QR_DIMENSION = 2048
+private const val MAX_QR_IMAGE_PIXELS = 100_000_000L
+
 @Composable
 private fun PersianV2RayApp(
     onAskVpn: (String) -> Unit,
@@ -758,8 +761,6 @@ private fun NetworkStatusCard(state: PhoneNetworkState, skin: Skin, onRequestPer
                 Text(state.technology, color = skin.accent, fontWeight = FontWeight.Bold, fontSize = 12.sp)
             }
 
-            private const val MAX_QR_DIMENSION = 2048
-            private const val MAX_QR_IMAGE_PIXELS = 100_000_000L
             Spacer(Modifier.height(8.dp))
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text("قدرت سیگنال موبایل: ${state.signal}", color = if (skin.dark) Color.LightGray else Color(0xFF52645A), fontSize = 11.sp, modifier = Modifier.weight(1f))
