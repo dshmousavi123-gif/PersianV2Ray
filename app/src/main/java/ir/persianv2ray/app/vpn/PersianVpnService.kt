@@ -6,10 +6,14 @@ import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Intent
 import android.content.pm.PackageManager.NameNotFoundException
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
 import android.net.VpnService
 import android.os.Build
 import android.os.IBinder
 import android.os.ParcelFileDescriptor
+import android.system.OsConstants
 import android.util.Log
 import androidx.core.app.NotificationCompat
 import androidx.core.content.getSystemService
@@ -22,6 +26,7 @@ import io.nekohasekai.libbox.PlatformInterface
 import io.nekohasekai.libbox.StringIterator
 import io.nekohasekai.libbox.TunOptions
 import io.nekohasekai.libbox.SetupOptions
+import io.nekohasekai.libbox.NetworkInterface as LibboxNetworkInterface
 import ir.persianv2ray.app.BuildConfig
 import ir.persianv2ray.app.MainActivity
 import kotlinx.coroutines.CoroutineScope
@@ -50,6 +55,9 @@ class PersianVpnService : VpnService(), PlatformInterface, CommandServerHandler 
     private var commandServer: CommandServer? = null
     private var tunnel: ParcelFileDescriptor? = null
     private var shuttingDown = false
+    private val connectivityManager by lazy { checkNotNull(getSystemService<ConnectivityManager>()) }
+    private var interfaceUpdateListener: io.nekohasekai.libbox.InterfaceUpdateListener? = null
+    private var networkCallback: ConnectivityManager.NetworkCallback? = null
 
     override fun onBind(intent: Intent?): IBinder? = super.onBind(intent)
 
@@ -145,6 +153,7 @@ class PersianVpnService : VpnService(), PlatformInterface, CommandServerHandler 
         } catch (exception: Exception) {
             Log.w(TAG, "sing-box cleanup failed (${exception.javaClass.simpleName})")
         }
+        interfaceUpdateListener?.let(::closeDefaultInterfaceMonitor)
         commandServer = null
         try {
             tunnel?.close()
@@ -283,9 +292,98 @@ class PersianVpnService : VpnService(), PlatformInterface, CommandServerHandler 
         destinationPort: Int
     ): io.nekohasekai.libbox.ConnectionOwner? = null
 
-    override fun startDefaultInterfaceMonitor(listener: io.nekohasekai.libbox.InterfaceUpdateListener) = Unit
-    override fun closeDefaultInterfaceMonitor(listener: io.nekohasekai.libbox.InterfaceUpdateListener) = Unit
-    override fun getInterfaces(): NetworkInterfaceIterator = EmptyNetworkInterfaceIterator
+    override fun startDefaultInterfaceMonitor(listener: io.nekohasekai.libbox.InterfaceUpdateListener) {
+        networkCallback?.let(connectivityManager::unregisterNetworkCallback)
+        interfaceUpdateListener = listener
+        val callback = object : ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: Network) = updateDefaultInterface(network, listener)
+            override fun onCapabilitiesChanged(network: Network, capabilities: NetworkCapabilities) =
+                updateDefaultInterface(network, listener)
+
+            override fun onLost(network: Network) {
+                if (connectivityManager.activeNetwork == network) {
+                    updateDefaultInterface(connectivityManager.activeNetwork, listener)
+                }
+            }
+        }
+        networkCallback = callback
+        connectivityManager.registerDefaultNetworkCallback(callback)
+        connectivityManager.activeNetwork?.let { updateDefaultInterface(it, listener) }
+    }
+
+    override fun closeDefaultInterfaceMonitor(listener: io.nekohasekai.libbox.InterfaceUpdateListener) {
+        if (interfaceUpdateListener !== listener) return
+        networkCallback?.let(connectivityManager::unregisterNetworkCallback)
+        networkCallback = null
+        interfaceUpdateListener = null
+    }
+
+    override fun getInterfaces(): NetworkInterfaceIterator {
+        val systemInterfaces = java.net.NetworkInterface.getNetworkInterfaces()?.toList().orEmpty()
+        val interfaces = connectivityManager.allNetworks.mapNotNull { network ->
+            val properties = connectivityManager.getLinkProperties(network) ?: return@mapNotNull null
+            val capabilities = connectivityManager.getNetworkCapabilities(network) ?: return@mapNotNull null
+            val name = properties.interfaceName ?: return@mapNotNull null
+            val systemInterface = systemInterfaces.firstOrNull { it.name == name } ?: return@mapNotNull null
+            LibboxNetworkInterface().apply {
+                this.name = name
+                index = systemInterface.index
+                mtu = systemInterface.mtu
+                type = when {
+                    capabilities.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) -> Libbox.InterfaceTypeWIFI
+                    capabilities.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) -> Libbox.InterfaceTypeCellular
+                    capabilities.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) -> Libbox.InterfaceTypeEthernet
+                    else -> Libbox.InterfaceTypeOther
+                }
+                addresses = ListStringIterator(
+                    systemInterface.interfaceAddresses.mapNotNull { entry ->
+                        entry.address.hostAddress?.let { "$it/${entry.networkPrefixLength}" }
+                    }
+                )
+                dnsServer = ListStringIterator(properties.dnsServers.mapNotNull { it.hostAddress })
+                gateway = ListStringIterator(
+                    properties.routes
+                        .filter { it.destination.prefixLength == 0 }
+                        .mapNotNull { it.gateway }
+                        .filterNot { it.isAnyLocalAddress }
+                        .mapNotNull { it.hostAddress }
+                )
+                var interfaceFlags = 0
+                if (capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)) {
+                    interfaceFlags = interfaceFlags or OsConstants.IFF_UP or OsConstants.IFF_RUNNING
+                }
+                if (systemInterface.isLoopback) interfaceFlags = interfaceFlags or OsConstants.IFF_LOOPBACK
+                if (systemInterface.isPointToPoint) interfaceFlags = interfaceFlags or OsConstants.IFF_POINTOPOINT
+                if (systemInterface.supportsMulticast()) interfaceFlags = interfaceFlags or OsConstants.IFF_MULTICAST
+                flags = interfaceFlags
+                metered = !capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)
+            }
+        }
+        return ListNetworkInterfaceIterator(interfaces)
+    }
+
+    private fun updateDefaultInterface(
+        network: Network?,
+        listener: io.nekohasekai.libbox.InterfaceUpdateListener
+    ) {
+        if (interfaceUpdateListener !== listener) return
+        val properties = network?.let(connectivityManager::getLinkProperties)
+        val capabilities = network?.let(connectivityManager::getNetworkCapabilities)
+        val name = properties?.interfaceName.orEmpty()
+        val index = try {
+            java.net.NetworkInterface.getByName(name)?.index ?: 0
+        } catch (exception: java.net.SocketException) {
+            Log.w(TAG, "Default network interface lookup failed (${exception.javaClass.simpleName})")
+            0
+        }
+        listener.updateDefaultInterface(
+            name,
+            index,
+            capabilities?.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED) == false,
+            false
+        )
+        listener.updateNetworkPath(name)
+    }
     override fun underNetworkExtension() = false
     override fun underAppStore() = false
     override fun includeAllNetworks() = false
@@ -351,9 +449,22 @@ class PersianVpnService : VpnService(), PlatformInterface, CommandServerHandler 
             override fun hasNext() = false
             override fun next() = ""
         }
-        private val EmptyNetworkInterfaceIterator = object : NetworkInterfaceIterator {
-            override fun hasNext() = false
-            override fun next(): io.nekohasekai.libbox.NetworkInterface? = null
-        }
     }
+}
+
+private class ListStringIterator(private val values: List<String>) : StringIterator {
+    private var index = 0
+
+    override fun len() = values.size
+    override fun hasNext() = index < values.size
+    override fun next() = values[index++]
+}
+
+private class ListNetworkInterfaceIterator(
+    private val values: List<LibboxNetworkInterface>
+) : NetworkInterfaceIterator {
+    private var index = 0
+
+    override fun hasNext() = index < values.size
+    override fun next(): LibboxNetworkInterface? = values.getOrNull(index++)
 }
