@@ -128,7 +128,14 @@ object ConfigParser {
                 .put("enabled", true)
                 .put("server_name", serverHost))
         }
-        return profile(name.trim().ifBlank { serverHost }, normalizedProtocol.uppercase(), serverHost, serverPort, outbound, "manual")
+        return profile(
+            name.trim().ifBlank { serverHost },
+            normalizedProtocol.uppercase(Locale.ROOT),
+            serverHost,
+            serverPort,
+            outbound,
+            "manual"
+        )
     }
 
     private fun parseUriProtocol(value: String, scheme: String): ServerProfile {
@@ -169,7 +176,7 @@ object ConfigParser {
 
         addTransport(outbound, params)
         addTls(outbound, params, host, scheme == "trojan")
-        return profile(profileName, scheme.uppercase(), host, port, outbound, "link")
+        return profile(profileName, scheme.uppercase(Locale.ROOT), host, port, outbound, "link")
     }
 
     private fun parseVmess(value: String): ServerProfile {
