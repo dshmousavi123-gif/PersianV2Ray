@@ -82,6 +82,7 @@ import com.google.zxing.RGBLuminanceSource
 import com.google.zxing.common.HybridBinarizer
 import ir.persianv2ray.app.vpn.ConfigParser
 import ir.persianv2ray.app.vpn.PersianVpnService
+import ir.persianv2ray.app.vpn.ServerConnectivityTester
 import ir.persianv2ray.app.vpn.ServerProfile
 import ir.persianv2ray.app.vpn.ServerProfileQuery
 import ir.persianv2ray.app.vpn.VpnProfileStore
@@ -298,6 +299,10 @@ private fun PersianV2RayApp(
     var editingConfig by remember { mutableStateOf("") }
     var profilePendingDeletion by remember { mutableStateOf<ServerProfile?>(null) }
     var message by remember { mutableStateOf("برای شروع، یک کانفیگ معتبر وارد کنید.") }
+    var tcpTestRunning by remember { mutableStateOf(false) }
+    var tcpTestProfileId by remember { mutableStateOf<String?>(null) }
+    var tcpTestLatencyMillis by remember { mutableStateOf<Long?>(null) }
+    var tcpTestError by remember { mutableStateOf<String?>(null) }
     val qrImagePicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { imageUri ->
         if (imageUri != null) {
             importing = true
@@ -330,6 +335,11 @@ private fun PersianV2RayApp(
         }
     }
     val selectedProfile = profiles.firstOrNull { it.id == selectedProfileId } ?: profiles.firstOrNull()
+    LaunchedEffect(selectedProfileId, networkState.transport, vpnState.status) {
+        tcpTestProfileId = null
+        tcpTestLatencyMillis = null
+        tcpTestError = null
+    }
     val visibleProfiles = remember(profiles, searchQuery, favoritesOnly, groupFilter) {
         ServerProfileQuery.filter(profiles, searchQuery, favoritesOnly, groupFilter)
     }
@@ -347,7 +357,7 @@ private fun PersianV2RayApp(
         Scaffold(containerColor = skin.bg, bottomBar = {
             NavigationBar(containerColor = skin.panel) {
                 NavigationBarItem(selected = tab == 0, onClick = { tab = 0 }, icon = { Icon(Icons.Default.Home, null) }, label = { Text("اتصال") })
-                NavigationBarItem(selected = tab == 1, onClick = { tab = 1 }, icon = { Icon(Icons.Default.Speed, null) }, label = { Text("تست سرعت") })
+                NavigationBarItem(selected = tab == 1, onClick = { tab = 1 }, icon = { Icon(Icons.Default.Speed, null) }, label = { Text("تأخیر سرور") })
                 NavigationBarItem(selected = tab == 2, onClick = { tab = 2 }, icon = { Icon(Icons.Default.ContentPaste, null) }, label = { Text("تغییر لینک") })
                 NavigationBarItem(selected = tab == 3, onClick = { tab = 3 }, icon = { Icon(Icons.Default.Palette, null) }, label = { Text("تم‌ها") })
             }
@@ -564,12 +574,74 @@ private fun PersianV2RayApp(
                         Spacer(Modifier.weight(1f))
                         Spacer(Modifier.height(8.dp))
                     }
-                    1 -> {
-                        Text("آزمایش کیفیت اتصال", color = if (skin.dark) Color.White else Color.DarkGray, fontSize = 20.sp, fontWeight = FontWeight.Bold)
+                    1 -> Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
+                        Text("اندازه‌گیری تأخیر سرور", color = if (skin.dark) Color.White else Color.DarkGray, fontSize = 20.sp, fontWeight = FontWeight.Bold)
                         Spacer(Modifier.height(10.dp))
-                        InfoCard(skin, "تست سرعت و پینگ پس از اتصال موتور VPN فعال می‌شود. نتیجه واقعی نمایش داده خواهد شد؛ عدد ساختگی نشان داده نمی‌شود.")
+                        InfoCard(
+                            skin,
+                            "این آزمون فقط برقراری اتصال TCP به نشانی و درگاه سرور را می‌سنجد؛ اعتبار کانفیگ، ورود پروتکل یا دسترسی اینترنت از تونل را تأیید نمی‌کند."
+                        )
                         Spacer(Modifier.height(12.dp))
-                        StatCard("کیفیت شبکه", "در انتظار تست", "—", skin, Modifier.fillMaxWidth())
+                        if (selectedProfile == null) {
+                            InfoCard(skin, "برای آزمون، ابتدا یک سرور انتخاب یا اضافه کنید.")
+                        } else {
+                            Text(
+                                "سرور: ${selectedProfile.name} (${selectedProfile.host}:${selectedProfile.port})",
+                                color = if (skin.dark) Color.LightGray else Color.DarkGray,
+                                fontSize = 13.sp
+                            )
+                            Spacer(Modifier.height(8.dp))
+                            val vpnBusy = vpnState.status !in setOf(VpnStatus.DISCONNECTED, VpnStatus.ERROR)
+                            val endpointAvailable = selectedProfile.host.isNotBlank() &&
+                                selectedProfile.port in 1..65535
+                            if (!endpointAvailable) {
+                                InfoCard(skin, "این JSON نشانی و درگاه معتبر برای آزمون TCP ندارد.")
+                            } else if (vpnBusy) {
+                                InfoCard(skin, "برای جلوگیری از عبور آزمون از تونل، ابتدا VPN را قطع کنید.")
+                            }
+                            Button(
+                                enabled = !tcpTestRunning && !vpnBusy && endpointAvailable,
+                                onClick = {
+                                    val testedProfile = selectedProfile
+                                    tcpTestRunning = true
+                                    tcpTestProfileId = testedProfile.id
+                                    tcpTestLatencyMillis = null
+                                    tcpTestError = null
+                                    scope.launch {
+                                        try {
+                                            tcpTestLatencyMillis = withContext(Dispatchers.IO) {
+                                                ServerConnectivityTester.measureTcpConnectMillis(
+                                                    testedProfile.host,
+                                                    testedProfile.port
+                                                )
+                                            }
+                                        } catch (_: java.net.SocketTimeoutException) {
+                                            tcpTestError = "در مهلت ۵ ثانیه‌ای پاسخی از درگاه سرور دریافت نشد."
+                                        } catch (_: Exception) {
+                                            tcpTestError = "اتصال TCP برقرار نشد. نشانی، درگاه و وضعیت شبکه را بررسی کنید."
+                                        } finally {
+                                            tcpTestRunning = false
+                                        }
+                                    }
+                                },
+                                modifier = Modifier.fillMaxWidth(),
+                                colors = ButtonDefaults.buttonColors(containerColor = skin.accent)
+                            ) {
+                                Text(if (tcpTestRunning) "در حال آزمون…" else "آزمون اتصال TCP")
+                            }
+                            if (tcpTestProfileId == selectedProfile.id) {
+                                when {
+                                    tcpTestLatencyMillis != null -> StatCard(
+                                        "زمان برقراری TCP",
+                                        tcpTestLatencyMillis?.toString().orEmpty(),
+                                        "میلی‌ثانیه",
+                                        skin,
+                                        Modifier.fillMaxWidth()
+                                    )
+                                    tcpTestError != null -> InfoCard(skin, tcpTestError.orEmpty())
+                                }
+                            }
+                        }
                     }
                     2 -> Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
                         Text("افزودن یا تغییر لینک", color = if (skin.dark) Color.White else Color.DarkGray, fontSize = 20.sp, fontWeight = FontWeight.Bold)
