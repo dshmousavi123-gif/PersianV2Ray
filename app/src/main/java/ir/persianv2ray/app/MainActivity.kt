@@ -109,6 +109,10 @@ class MainActivity : ComponentActivity() {
         var level = 0
         if (hasPermission) {
             try {
+                signalListener?.let { previous ->
+                    telephonyManager?.listen(previous, PhoneStateListener.LISTEN_NONE)
+                }
+                signalListener = null
                 val tm = getSystemService(Context.TELEPHONY_SERVICE) as TelephonyManager
                 telephonyManager = tm
                 technology = if (transport == "وای‌فای") "وای‌فای" else networkTypeName(tm.dataNetworkType)
