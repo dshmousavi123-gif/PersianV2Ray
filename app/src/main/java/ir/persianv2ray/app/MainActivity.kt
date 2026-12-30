@@ -1,6 +1,7 @@
 package ir.persianv2ray.app
 
 import android.app.Activity
+import android.content.ClipData
 import android.content.Intent
 import android.net.VpnService
 import android.content.Context
@@ -43,10 +44,18 @@ import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Cloud
 import androidx.compose.material.icons.filled.ContentPaste
+import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.Home
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Palette
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Speed
+import androidx.compose.material.icons.filled.Star
+import androidx.compose.material.icons.filled.StarBorder
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -74,6 +83,7 @@ import com.google.zxing.common.HybridBinarizer
 import ir.persianv2ray.app.vpn.ConfigParser
 import ir.persianv2ray.app.vpn.PersianVpnService
 import ir.persianv2ray.app.vpn.ServerProfile
+import ir.persianv2ray.app.vpn.ServerProfileQuery
 import ir.persianv2ray.app.vpn.VpnProfileStore
 import ir.persianv2ray.app.vpn.VpnState
 import ir.persianv2ray.app.vpn.VpnStatus
@@ -278,6 +288,15 @@ private fun PersianV2RayApp(
     var manualTls by remember { mutableStateOf(true) }
     var showProtocolPicker by remember { mutableStateOf(false) }
     var showThemes by remember { mutableStateOf(false) }
+    var searchQuery by remember { mutableStateOf("") }
+    var favoritesOnly by remember { mutableStateOf(false) }
+    var groupFilter by remember { mutableStateOf<String?>(null) }
+    var showGroupMenu by remember { mutableStateOf(false) }
+    var editingProfile by remember { mutableStateOf<ServerProfile?>(null) }
+    var editingName by remember { mutableStateOf("") }
+    var editingGroup by remember { mutableStateOf("") }
+    var editingConfig by remember { mutableStateOf("") }
+    var profilePendingDeletion by remember { mutableStateOf<ServerProfile?>(null) }
     var message by remember { mutableStateOf("برای شروع، یک کانفیگ معتبر وارد کنید.") }
     val qrImagePicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { imageUri ->
         if (imageUri != null) {
@@ -299,15 +318,24 @@ private fun PersianV2RayApp(
     val vpnState by VpnState.state.collectAsState()
     LaunchedEffect(profileStore) {
         try {
-            profiles = profileStore.load()
-            selectedProfileId = profileStore.selectedId()?.takeIf { id -> profiles.any { it.id == id } }
+            val saved = withContext(Dispatchers.IO) {
+                profileStore.load() to profileStore.selectedId()
+            }
+            profiles = saved.first
+            selectedProfileId = saved.second?.takeIf { id -> profiles.any { it.id == id } }
                 ?: profiles.firstOrNull()?.id
-            profileStore.setSelectedId(selectedProfileId)
+            withContext(Dispatchers.IO) { profileStore.setSelectedId(selectedProfileId) }
         } catch (_: Exception) {
             message = "ذخیرهٔ سرورها خوانده نشد. داده‌های برنامه را بررسی کنید."
         }
     }
     val selectedProfile = profiles.firstOrNull { it.id == selectedProfileId } ?: profiles.firstOrNull()
+    val visibleProfiles = remember(profiles, searchQuery, favoritesOnly, groupFilter) {
+        ServerProfileQuery.filter(profiles, searchQuery, favoritesOnly, groupFilter)
+    }
+    val profileGroups = remember(profiles) {
+        profiles.map { it.group.trim() }.filter(String::isNotEmpty).distinct().sorted()
+    }
     val transition = rememberInfiniteTransition(label = "connect")
     val pulse by transition.animateFloat(
         initialValue = 1f, targetValue = 1.045f,
@@ -404,6 +432,56 @@ private fun PersianV2RayApp(
                             Text("سرورهای من", color = if (skin.dark) Color.White else Color(0xFF17251F), fontWeight = FontWeight.Bold, fontSize = 16.sp)
                             Text("${profiles.size} کانفیگ", color = skin.accent, fontSize = 12.sp)
                         }
+                        if (profiles.isNotEmpty()) {
+                            OutlinedTextField(
+                                value = searchQuery,
+                                onValueChange = { searchQuery = it },
+                                modifier = Modifier.fillMaxWidth(),
+                                singleLine = true,
+                                label = { Text("جست‌وجوی سرور") },
+                                leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) }
+                            )
+                            Row(
+                                Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                FilterChip(
+                                    selected = favoritesOnly,
+                                    onClick = { favoritesOnly = !favoritesOnly },
+                                    label = { Text("علاقه‌مندی‌ها") },
+                                    leadingIcon = { Icon(Icons.Default.Star, contentDescription = null) }
+                                )
+                                Box {
+                                    TextButton(onClick = { showGroupMenu = true }) {
+                                        Icon(Icons.Default.Folder, contentDescription = null)
+                                        Spacer(Modifier.width(4.dp))
+                                        Text(groupFilter ?: "همهٔ گروه‌ها")
+                                    }
+                                    DropdownMenu(
+                                        expanded = showGroupMenu,
+                                        onDismissRequest = { showGroupMenu = false }
+                                    ) {
+                                        DropdownMenuItem(
+                                            text = { Text("همهٔ گروه‌ها") },
+                                            onClick = {
+                                                groupFilter = null
+                                                showGroupMenu = false
+                                            }
+                                        )
+                                        profileGroups.forEach { group ->
+                                            DropdownMenuItem(
+                                                text = { Text(group) },
+                                                onClick = {
+                                                    groupFilter = group
+                                                    showGroupMenu = false
+                                                }
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
                         if (profiles.isEmpty()) {
                             Card(colors = CardDefaults.cardColors(containerColor = skin.panel), shape = RoundedCornerShape(18.dp), modifier = Modifier.fillMaxWidth()) {
                                 Column(Modifier.padding(16.dp), horizontalAlignment = Alignment.CenterHorizontally) {
@@ -412,30 +490,71 @@ private fun PersianV2RayApp(
                                     Text("از بخش «تغییر لینک» لینک سرور را وارد کنید", color = if (skin.dark) Color.LightGray else Color.Gray, fontSize = 11.sp)
                                 }
                             }
+                        } else if (visibleProfiles.isEmpty()) {
+                            InfoCard(skin, "سروری با این عبارت یا فیلتر پیدا نشد.")
                         } else {
                             LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.weight(1f, fill = false)) {
-                                items(profiles) { profile ->
+                                items(visibleProfiles, key = { it.id }) { profile ->
                                     ServerRow(
                                         profile = profile,
                                         skin = skin,
                                         selected = profile.id == selectedProfile?.id,
                                         connected = connected && profile.id == selectedProfile?.id,
+                                        profileInUse = profile.id == selectedProfile?.id &&
+                                            vpnState.status !in setOf(VpnStatus.DISCONNECTED, VpnStatus.ERROR),
                                         onSelect = {
-                                            selectedProfileId = profile.id
-                                            profileStore.setSelectedId(profile.id)
+                                            if (profile.id != selectedProfileId &&
+                                                vpnState.status !in setOf(VpnStatus.DISCONNECTED, VpnStatus.ERROR)
+                                            ) {
+                                                message = "برای تغییر سرور، ابتدا اتصال فعلی را قطع کنید."
+                                            } else {
+                                                selectedProfileId = profile.id
+                                                profileStore.setSelectedId(profile.id)
+                                            }
+                                        },
+                                        onToggleFavorite = {
+                                            importing = true
+                                            scope.launch {
+                                                try {
+                                                    profiles = withContext(Dispatchers.IO) {
+                                                        profileStore.update(profile.copy(favorite = !profile.favorite))
+                                                        profileStore.load()
+                                                    }
+                                                } catch (_: Exception) {
+                                                    message = "به‌روزرسانی علاقه‌مندی انجام نشد."
+                                                } finally {
+                                                    importing = false
+                                                }
+                                            }
+                                        },
+                                        onEdit = {
+                                            editingProfile = profile
+                                            editingName = profile.name
+                                            editingGroup = profile.group
+                                            editingConfig = profile.config
+                                        },
+                                        onCopy = {
+                                            try {
+                                                val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                                clipboard.setPrimaryClip(ClipData.newPlainText("کانفیگ VPN", profile.config))
+                                                message = "JSON کانفیگ کپی شد."
+                                            } catch (_: Exception) {
+                                                message = "کپی کانفیگ انجام نشد."
+                                            }
+                                        },
+                                        onShare = {
+                                            try {
+                                                val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                                                    type = "text/plain"
+                                                    putExtra(Intent.EXTRA_TEXT, profile.config)
+                                                }
+                                                context.startActivity(Intent.createChooser(shareIntent, "اشتراک‌گذاری کانفیگ"))
+                                            } catch (_: Exception) {
+                                                message = "اشتراک‌گذاری کانفیگ انجام نشد."
+                                            }
                                         },
                                         onDelete = {
-                                            try {
-                                                profileStore.remove(profile.id)
-                                                profiles = profileStore.load()
-                                                if (selectedProfileId == profile.id) {
-                                                    selectedProfileId = profiles.firstOrNull()?.id
-                                                    profileStore.setSelectedId(selectedProfileId)
-                                                }
-                                                message = "سرور حذف شد."
-                                            } catch (_: Exception) {
-                                                message = "حذف سرور انجام نشد."
-                                            }
+                                            profilePendingDeletion = profile
                                         }
                                     )
                                 }
@@ -684,6 +803,121 @@ private fun PersianV2RayApp(
                                 }.padding(10.dp)
                             )
                         }
+                        editingProfile?.let { profile ->
+                            AlertDialog(
+                                onDismissRequest = { editingProfile = null },
+                                title = { Text("ویرایش مشخصات سرور") },
+                                text = {
+                                    Column(
+                                        Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState()),
+                                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        OutlinedTextField(
+                                            value = editingName,
+                                            onValueChange = { editingName = it },
+                                            label = { Text("نام سرور") },
+                                            singleLine = true
+                                        )
+                                        OutlinedTextField(
+                                            value = editingGroup,
+                                            onValueChange = { editingGroup = it },
+                                            label = { Text("گروه (اختیاری)") },
+                                            singleLine = true
+                                        )
+                                        OutlinedTextField(
+                                            value = editingConfig,
+                                            onValueChange = { editingConfig = it },
+                                            label = { Text("کانفیگ JSON sing-box") },
+                                            minLines = 4,
+                                            maxLines = 10
+                                        )
+                                    }
+                                },
+                                confirmButton = {
+                                    TextButton(
+                                        enabled = !importing,
+                                        onClick = {
+                                            importing = true
+                                            scope.launch {
+                                                try {
+                                                    val parsed = withContext(Dispatchers.IO) {
+                                                        ConfigParser.parseImport(editingConfig).single()
+                                                    }
+                                                    profiles = withContext(Dispatchers.IO) {
+                                                        profileStore.update(
+                                                            profile.copy(
+                                                                name = editingName,
+                                                                group = editingGroup,
+                                                                protocol = parsed.protocol,
+                                                                host = parsed.host,
+                                                                port = parsed.port,
+                                                                config = parsed.config
+                                                            )
+                                                        )
+                                                        profileStore.load()
+                                                    }
+                                                    message = "مشخصات و کانفیگ سرور ذخیره شد."
+                                                    editingProfile = null
+                                                } catch (exception: IllegalArgumentException) {
+                                                    message = exception.message ?: "مشخصات سرور معتبر نیست."
+                                                } catch (_: Exception) {
+                                                    message = "ذخیرهٔ مشخصات سرور انجام نشد."
+                                                } finally {
+                                                    importing = false
+                                                }
+                                            }
+                                        }
+                                    ) { Text(if (importing) "در حال اعتبارسنجی…" else "ذخیره") }
+                                },
+                                dismissButton = {
+                                    TextButton(onClick = { editingProfile = null }) { Text("انصراف") }
+                                }
+                            )
+                        }
+                        profilePendingDeletion?.let { profile ->
+                            AlertDialog(
+                                onDismissRequest = { profilePendingDeletion = null },
+                                title = { Text("حذف سرور") },
+                                text = { Text("«${profile.name}» از فهرست حذف شود؟") },
+                                confirmButton = {
+                                    TextButton(
+                                        enabled = !importing,
+                                        onClick = {
+                                        if (profile.id == selectedProfile?.id &&
+                                            vpnState.status !in setOf(VpnStatus.DISCONNECTED, VpnStatus.ERROR)
+                                        ) {
+                                            message = "ابتدا اتصال این سرور را قطع کنید."
+                                        } else {
+                                            importing = true
+                                            scope.launch {
+                                                try {
+                                                    val updated = withContext(Dispatchers.IO) {
+                                                        profileStore.remove(profile.id)
+                                                        profileStore.load()
+                                                    }
+                                                    profiles = updated
+                                                    if (selectedProfileId == profile.id) {
+                                                        selectedProfileId = profiles.firstOrNull()?.id
+                                                        withContext(Dispatchers.IO) {
+                                                            profileStore.setSelectedId(selectedProfileId)
+                                                        }
+                                                    }
+                                                    message = "سرور حذف شد."
+                                                    profilePendingDeletion = null
+                                                } catch (_: Exception) {
+                                                    message = "حذف سرور انجام نشد."
+                                                } finally {
+                                                    importing = false
+                                                }
+                                            }
+                                        }
+                                    }) { Text(if (importing) "در حال ذخیره…" else "حذف") }
+                                },
+                                dismissButton = {
+                                    TextButton(onClick = { profilePendingDeletion = null }) { Text("انصراف") }
+                                }
+                            )
+                        }
                     }
                 },
                 confirmButton = { TextButton(onClick = { showThemes = false }) { Text("بستن") } }
@@ -716,9 +950,15 @@ private fun ServerRow(
     skin: Skin,
     selected: Boolean,
     connected: Boolean,
+    profileInUse: Boolean,
     onSelect: () -> Unit,
+    onToggleFavorite: () -> Unit,
+    onEdit: () -> Unit,
+    onCopy: () -> Unit,
+    onShare: () -> Unit,
     onDelete: () -> Unit
 ) {
+    var menuExpanded by remember(profile.id) { mutableStateOf(false) }
     Card(
         colors = CardDefaults.cardColors(containerColor = skin.panel),
         border = if (selected) BorderStroke(1.dp, skin.accent) else null,
@@ -732,7 +972,11 @@ private fun ServerRow(
                 .padding(12.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Icon(Icons.Default.Bolt, null, tint = skin.accent)
+            Icon(
+                if (profile.favorite) Icons.Default.Star else Icons.Default.Bolt,
+                contentDescription = if (profile.favorite) "سرور محبوب" else null,
+                tint = skin.accent
+            )
             Spacer(Modifier.width(9.dp))
             Column(Modifier.weight(1f)) {
                 Text(profile.name, color = if (skin.dark) Color.White else Color.DarkGray, fontWeight = FontWeight.Bold)
@@ -741,15 +985,72 @@ private fun ServerRow(
                     color = if (skin.dark) Color.LightGray else Color.Gray,
                     fontSize = 10.sp
                 )
+                if (profile.group.isNotBlank()) {
+                    Text(
+                        "گروه: ${profile.group}",
+                        color = if (skin.dark) Color.LightGray else Color.Gray,
+                        fontSize = 10.sp
+                    )
+                }
             }
             if (connected) {
                 Text("متصل", color = skin.accent, fontSize = 10.sp)
             } else if (selected) {
                 Text("انتخاب‌شده", color = skin.accent, fontSize = 10.sp)
             }
-            if (!connected) {
-                IconButton(onClick = onDelete) {
-                    Icon(Icons.Default.Delete, "حذف ${profile.name}", tint = skin.accent)
+            Box {
+                IconButton(onClick = { menuExpanded = true }) {
+                    Icon(Icons.Default.MoreVert, "گزینه‌های ${profile.name}", tint = skin.accent)
+                }
+                DropdownMenu(
+                    expanded = menuExpanded,
+                    onDismissRequest = { menuExpanded = false }
+                ) {
+                    DropdownMenuItem(
+                        text = { Text(if (profile.favorite) "حذف از علاقه‌مندی‌ها" else "افزودن به علاقه‌مندی‌ها") },
+                        leadingIcon = {
+                            Icon(if (profile.favorite) Icons.Default.StarBorder else Icons.Default.Star, null)
+                        },
+                        onClick = {
+                            menuExpanded = false
+                            onToggleFavorite()
+                        }
+                    )
+                    DropdownMenuItem(
+                        text = { Text("ویرایش مشخصات و کانفیگ") },
+                        leadingIcon = { Icon(Icons.Default.Edit, null) },
+                        enabled = !profileInUse,
+                        onClick = {
+                            menuExpanded = false
+                            onEdit()
+                        }
+                    )
+                    DropdownMenuItem(
+                        text = { Text("کپی JSON کانفیگ") },
+                        leadingIcon = { Icon(Icons.Default.ContentCopy, null) },
+                        onClick = {
+                            menuExpanded = false
+                            onCopy()
+                        }
+                    )
+                    DropdownMenuItem(
+                        text = { Text("اشتراک‌گذاری JSON") },
+                        leadingIcon = { Icon(Icons.Default.Share, null) },
+                        onClick = {
+                            menuExpanded = false
+                            onShare()
+                        }
+                    )
+                    if (!profileInUse) {
+                        DropdownMenuItem(
+                            text = { Text("حذف سرور") },
+                            leadingIcon = { Icon(Icons.Default.Delete, null) },
+                            onClick = {
+                                menuExpanded = false
+                                onDelete()
+                            }
+                        )
+                    }
                 }
             }
         }
