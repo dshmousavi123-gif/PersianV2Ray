@@ -1,0 +1,68 @@
+name: Build Persian V2Ray
+
+on:
+  workflow_dispatch:
+  push:
+    paths: ['.github/workflows/build.yml']
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - name: Get latest v2rayNG release
+        run: |
+          TAG=$(gh release view -R 2dust/v2rayNG --json tagName -q .tagName)
+          echo "TAG=$TAG" >> "$GITHUB_ENV"
+          git clone --recursive --branch "$TAG" https://github.com/2dust/v2rayNG src
+
+      - name: Build tunnel library
+        working-directory: src
+        run: |
+          export NDK_HOME="$ANDROID_NDK_LATEST_HOME"
+          bash compile-hevtun.sh
+          mkdir -p V2rayNG/app/libs
+          cp -r libs/. V2rayNG/app/libs/
+
+      - name: Download Xray core
+        working-directory: src
+        run: |
+          git -C AndroidLibXrayLite fetch --tags
+          CORE=$(git -C AndroidLibXrayLite describe --tags --abbrev=0)
+          gh release download "$CORE" -R 2dust/AndroidLibXrayLite -p libv2ray.aar -D V2rayNG/app/libs
+
+      - name: Rename app
+        working-directory: src/V2rayNG/app
+        run: |
+          grep -rl 'name="app_name"' src/main/res | xargs sed -i -E 's#(<string name="app_name"[^>]*>)[^<]*(</string>)#\1Persian V2Ray\2#'
+          grep -r 'Persian V2Ray' src/main/res
+          sed -i 's/applicationId = "com.v2ray.ang"/applicationId = "com.persian.v2ray"/' build.gradle.kts
+          grep -rl 'targetPackage="com.v2ray.ang"' src/main/res | xargs -r sed -i 's/targetPackage="com.v2ray.ang"/targetPackage="com.persian.v2ray"/g'
+
+      - name: Build APK
+        working-directory: src/V2rayNG
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleDebug --no-daemon
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: PersianV2Ray-APK
+          path: src/V2rayNG/app/build/outputs/apk/**/*.apk
+          if-no-files-found: error
+
+      - name: Publish APK
+        run: |
+          APK=$(find src/V2rayNG/app/build/outputs/apk -name '*arm64-v8a*.apk' | head -n1)
+          cp "$APK" PersianV2Ray.apk
+          gh release create "build-$GITHUB_RUN_NUMBER" PersianV2Ray.apk -R "$GITHUB_https://github.com/dshmousavi123-gif/PersianV2RaySITORY" --title "Persian V2Ray $GITHUB_RUN_NUMBER" --notes "Based on v2rayNG $TAG (GPL-3.0): https://github.com/2dust/v2rayNG"
