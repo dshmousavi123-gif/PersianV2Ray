@@ -1,4 +1,4 @@
-name: Build Persian V2Ray
+name: Build SMART VPN PRO
 
 on:
   workflow_dispatch:
@@ -96,9 +96,12 @@ jobs:
           cat > res/drawable/smart_icon.xml <<'XML'
           <vector xmlns:android="http://schemas.android.com/apk/res/android"
               android:width="108dp" android:height="108dp" android:viewportWidth="108" android:viewportHeight="108">
-              <path android:fillColor="#0C1228" android:pathData="M30,4h48a26,26 0,0 1,26 26v48a26,26 0,0 1,-26 26h-48a26,26 0,0 1,-26 -26v-48a26,26 0,0 1,26 -26z"/>
-              <path android:fillColor="#241646" android:strokeColor="#2DE6D7" android:strokeWidth="4" android:pathData="M54,18L84,30V52C84,72 70,85 54,92C38,85 24,72 24,52V30Z"/>
-              <path android:fillColor="#FFC233" android:pathData="M59,30L39,58H52L48,80L70,49H57Z"/>
+              <path android:fillColor="#239F40" android:pathData="M30,4h48a26,26 0,0 1,26 26v8H4v-8a26,26 0,0 1,26 -26z"/>
+              <path android:fillColor="#FFFFFF" android:pathData="M4,38h100v32H4z"/>
+              <path android:fillColor="#DA0000" android:pathData="M4,70h100v8a26,26 0,0 1,-26 26h-48a26,26 0,0 1,-26 -26z"/>
+              <path android:fillColor="#D9A521" android:pathData="M32,32h44v44h-44zM54,23L85,54L54,85L23,54z"/>
+              <path android:fillColor="#0C1228" android:pathData="M54,31a23,23 0,1 1,-0.1 0z"/>
+              <path android:fillColor="#2DE6D7" android:pathData="M39,41h9l6,17l6,-17h9l-11,27h-8z"/>
           </vector>
           XML
           mkdir -p java/smartvpn
@@ -109,6 +112,7 @@ jobs:
           import android.content.*
           import android.graphics.*
           import android.graphics.drawable.GradientDrawable
+          import android.graphics.Typeface
           import android.net.*
           import android.os.*
           import android.telephony.TelephonyManager
@@ -172,55 +176,122 @@ jobs:
               }
           }
 
+          class Meter(context: Context, private val name: String, private val unit: String, private val ideal: String,
+                      private val bad: Float, private val good: Float) : View(context) {
+              var value: Float? = null
+                  set(v) { field = v; invalidate() }
+              val score: Float? get() = value?.let { ((it - bad) / (good - bad)).coerceIn(0f, 1f) }
+              private val p = Paint(Paint.ANTI_ALIAS_FLAG)
+              override fun onDraw(c: Canvas) {
+                  val x = width / 2f; val r = minOf(width * 0.36f, height * 0.36f); val y = height * 0.56f
+                  val f = score
+                  val tint = if (f == null) Color.GRAY else if (f >= 0.66f) Color.rgb(75, 227, 138)
+                      else if (f >= 0.33f) Color.rgb(255, 197, 74) else Color.rgb(255, 107, 107)
+                  p.textAlign = Paint.Align.CENTER; p.style = Paint.Style.FILL; p.color = Color.WHITE
+                  p.textSize = height * 0.11f
+                  c.drawText(name, x, height * 0.12f, p)
+                  p.style = Paint.Style.STROKE; p.strokeWidth = r * 0.2f; p.strokeCap = Paint.Cap.ROUND
+                  p.color = Color.argb(50, 255, 255, 255)
+                  c.drawArc(x - r, y - r, x + r, y + r, 180f, 180f, false, p)
+                  p.color = tint
+                  if (f != null) {
+                      c.drawArc(x - r, y - r, x + r, y + r, 180f, 180f * f, false, p)
+                      val a = Math.toRadians(180.0 + 180.0 * f)
+                      p.strokeWidth = r * 0.07f
+                      c.drawLine(x, y, x + r * 0.8f * Math.cos(a).toFloat(), y + r * 0.8f * Math.sin(a).toFloat(), p)
+                  }
+                  p.style = Paint.Style.FILL
+                  c.drawText(value?.let { "%.0f %s".format(it, unit) } ?: "—", x, height * 0.77f, p)
+                  p.color = Color.LTGRAY; p.textSize = height * 0.09f
+                  c.drawText(ideal, x, height * 0.93f, p)
+              }
+          }
+
           class HomeActivity : Activity() {
-              private lateinit var gauge: Gauge
+              private lateinit var meters: List<Meter>
+              private lateinit var score: TextView
               private val themes = linkedMapOf("Persian" to "#2DE6D7", "Girl" to "#FF5CBF", "Boy" to "#33BBFF",
                   "Man" to "#FFC233", "Woman" to "#B47CFF")
               private val ui = Handler(Looper.getMainLooper())
               private val prefs by lazy { getSharedPreferences("smart", MODE_PRIVATE) }
               private var fa = true
               private var accent = 0
+              private var page = 0
               private var rx = 0L
               private var tx = 0L
-              private lateinit var box: LinearLayout
-              private lateinit var live: TextView
+              private var testing = false
+              private var drawer: View? = null
+              private lateinit var down: TextView
+              private lateinit var up: TextView
               private lateinit var net: TextView
-              private lateinit var result: TextView
+              private lateinit var gauge: Gauge
+              private lateinit var chart: View
+              private lateinit var stats: List<TextView>
+              private lateinit var status: TextView
 
               private fun t(f: String, e: String) = if (fa) f else e
+              private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
+              private fun history() = (prefs.getString("history", "") ?: "").split(",").mapNotNull { it.toFloatOrNull() }
+
+              private fun shape(fill: Int, line: Int, round: Int = 22) = GradientDrawable().apply {
+                  setColor(fill); cornerRadius = dp(round).toFloat(); setStroke(dp(1), line)
+              }
+              private fun glass() = shape(Color.argb(28, 255, 255, 255), Color.argb(60, 255, 255, 255))
+              private fun column() = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+              private fun txt(s: String, size: Float, color: Int = Color.WHITE) = TextView(this).apply {
+                  text = s; textSize = size; setTextColor(color); gravity = Gravity.CENTER
+                  setPadding(dp(8), dp(6), dp(8), dp(6))
+              }
+              private fun LinearLayout.add(v: View, h: Int = -2) {
+                  addView(v, LinearLayout.LayoutParams(-1, h).apply { topMargin = dp(12) })
+              }
+              private fun btn(s: String, filled: Boolean = false, action: () -> Unit) = Button(this).apply {
+                  text = s; isAllCaps = false; textSize = 16f; stateListAnimator = null
+                  setTextColor(if (filled) Color.rgb(12, 18, 40) else Color.WHITE)
+                  background = if (filled) shape(accent, accent, 30) else shape(Color.argb(28, 255, 255, 255), accent, 30)
+                  setOnClickListener {
+                      performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
+                      animate().scaleX(0.95f).scaleY(0.95f).setDuration(80).withEndAction {
+                          animate().scaleX(1f).scaleY(1f).setDuration(120).withEndAction { action() }.start()
+                      }.start()
+                  }
+              }
+              private fun tiles(vararg names: String): Pair<LinearLayout, List<TextView>> {
+                  val row = LinearLayout(this)
+                  val values = names.map { name ->
+                      val value = txt("—", 20f, accent)
+                      val card = column().apply { background = glass(); setPadding(dp(4), dp(10), dp(4), dp(10)); addView(txt(name, 13f, Color.LTGRAY)); addView(value) }
+                      row.addView(card, LinearLayout.LayoutParams(0, -2, 1f).apply { setMargins(dp(5), 0, dp(5), 0) })
+                      value
+                  }
+                  return row to values
+              }
 
               private val tick = object : Runnable {
                   override fun run() {
                       val r = TrafficStats.getTotalRxBytes(); val s = TrafficStats.getTotalTxBytes()
-                      live.text = "↓ ${(r - rx) / 1024} KB/s    ↑ ${(s - tx) / 1024} KB/s"
-                      rx = r; tx = s
-                      net.text = network()
+                      down.text = "${(r - rx) / 1024} KB/s"; up.text = "${(s - tx) / 1024} KB/s"
+                      rx = r; tx = s; net.text = network(); measure()
                       ui.postDelayed(this, 1000)
                   }
               }
 
-              override fun onCreate(state: Bundle?) { super.onCreate(state); requestPermissions(arrayOf("android.permission.READ_PHONE_STATE"), 1); draw() }
+              override fun onCreate(state: Bundle?) {
+                  super.onCreate(state)
+                  requestPermissions(arrayOf("android.permission.READ_PHONE_STATE"), 1)
+                  draw()
+              }
               override fun onResume() {
                   super.onResume()
                   rx = TrafficStats.getTotalRxBytes(); tx = TrafficStats.getTotalTxBytes()
-                  ui.post(tick)
+                  ui.postDelayed(tick, 1000)
               }
               override fun onPause() { super.onPause(); ui.removeCallbacks(tick) }
 
-              private fun network(): String {
-                  val cm = getSystemService(ConnectivityManager::class.java)
-                  val caps = cm.getNetworkCapabilities(cm.activeNetwork) ?: return t("بدون شبکه", "No network")
-                  val vpn = caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)
-                  val type = when {
-                      caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) -> "Wi-Fi"
-                      caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) ->
-                          t("داده همراه ", "Mobile ") + generation() + " " + getSystemService(TelephonyManager::class.java).networkOperatorName
-                      else -> t("شبکه", "Network")
-                  }
-                  var out = type + "\nVPN: " + if (vpn) t("روشن", "on") else t("خاموش", "off")
-                  if (Build.VERSION.SDK_INT >= 29 && caps.signalStrength != NetworkCapabilities.SIGNAL_STRENGTH_UNSPECIFIED)
-                      out += "\n" + t("سیگنال: ", "Signal: ") + caps.signalStrength + " dBm"
-                  return out
+              @Deprecated("Deprecated in Java")
+              override fun onBackPressed() {
+                  val d = drawer
+                  if (d != null && d.visibility == View.VISIBLE) d.visibility = View.GONE else super.onBackPressed()
               }
 
               private fun generation(): String {
@@ -232,129 +303,179 @@ jobs:
                   }
               }
 
-              private fun label(s: String, size: Float, color: Int = Color.WHITE) = TextView(this).apply {
-                  text = s; textSize = size; setTextColor(color); gravity = Gravity.CENTER
-                  setPadding(24, 20, 24, 20)
-                  box.addView(this)
+              private fun network(): String {
+                  val cm = getSystemService(ConnectivityManager::class.java)
+                  val caps = cm.getNetworkCapabilities(cm.activeNetwork) ?: return t("بدون شبکه", "No network")
+                  val type = if (caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)) "Wi-Fi"
+                      else if (caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR))
+                          getSystemService(TelephonyManager::class.java).networkOperatorName + " " + generation()
+                      else t("شبکه", "Network")
+                  val vpn = if (caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) t("متصل", "connected") else t("قطع", "off")
+                  return type + "\n" + t("وی‌پی‌ان: ", "VPN: ") + vpn
               }
 
-              private fun button(s: String, action: () -> Unit) = Button(this).apply {
-                  text = s; isAllCaps = false; setTextColor(accent); textSize = 16f
-                  background = GradientDrawable().apply {
-                      cornerRadius = 48f; setColor(Color.argb(30, 255, 255, 255)); setStroke(3, accent)
+              private fun measure() {
+                  val values = arrayOfNulls<Float>(8)
+                  fun ok(v: Int) = if (v == Int.MAX_VALUE) null else v.toFloat()
+                  if (Build.VERSION.SDK_INT >= 29) {
+                      try {
+                          getSystemService(TelephonyManager::class.java).signalStrength?.cellSignalStrengths?.forEach {
+                              if (it is android.telephony.CellSignalStrengthLte) {
+                                  values[0] = ok(it.rsrp); values[1] = ok(it.rsrq); values[2] = ok(it.rssnr)
+                              } else if (it is android.telephony.CellSignalStrengthNr) {
+                                  values[0] = ok(it.ssRsrp); values[1] = ok(it.ssRsrq); values[2] = ok(it.ssSinr)
+                              }
+                          }
+                      } catch (e: SecurityException) { }
+                      val cm = getSystemService(ConnectivityManager::class.java)
+                      val caps = cm.getNetworkCapabilities(cm.activeNetwork)
+                      if (caps != null && caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)) values[3] = ok(caps.signalStrength).takeIf { it != Int.MIN_VALUE.toFloat() }
                   }
-                  setOnClickListener {
-                      performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
-                      cameraDistance = 8000f * resources.displayMetrics.density
-                      animate().rotationX(18f).scaleX(0.95f).setDuration(90).withEndAction {
-                          animate().rotationX(0f).scaleX(1f).setDuration(160).withEndAction { action() }.start()
-                      }.start()
-                  }
-                  box.addView(this, LinearLayout.LayoutParams(-1, -2).apply { topMargin = 20 })
+                  val last = (prefs.getString("last", "") ?: "").split(",").mapNotNull { it.toFloatOrNull() }
+                  if (last.size == 4) for (i in 0..3) values[4 + i] = last[i]
+                  meters.forEachIndexed { i, m -> m.value = values[i] }
+                  val all = meters.mapNotNull { it.score }
+                  score.text = if (all.isEmpty()) "—" else t("امتیاز شبکه: ", "Network score: ") + (all.average() * 100).toInt() + " / 100"
               }
+
+              private fun servers() = startActivity(Intent().setClassName(packageName, "__MAIN__"))
 
               private fun draw() {
                   fa = prefs.getBoolean("fa", true)
                   val theme = prefs.getString("theme", "Persian") ?: "Persian"
                   accent = Color.parseColor(themes[theme] ?: "#2DE6D7")
-                  box = LinearLayout(this).apply {
-                      orientation = LinearLayout.VERTICAL
-                      layoutDirection = if (fa) View.LAYOUT_DIRECTION_RTL else View.LAYOUT_DIRECTION_LTR
-                      setPadding(48, 96, 48, 260)
-                  }
-                  label("SMART VPN PRO", 28f, accent)
-                  box.addView(Globe(this, accent).apply {
-                      contentDescription = t("اتصال و سرورها", "Connect and servers")
-                      setOnClickListener { startActivity(Intent().setClassName(packageName, "__MAIN__")) }
-                  }, LinearLayout.LayoutParams(-1, 520))
-                  button(t("⏻  اتصال و سرورها", "⏻  Connect and servers")) {
-                      startActivity(Intent().setClassName(packageName, "__MAIN__"))
-                  }
-                  live = label("", 22f, accent)
-                  net = label("", 16f)
-                          gauge = Gauge(this).apply { color = accent; setLayerType(View.LAYER_TYPE_SOFTWARE, null) }
-                          box.addView(gauge, LinearLayout.LayoutParams(-1, 560))
-                          result = label("", 18f)
-                  label(t("دانلود ۱۰ تست اخیر", "Last 10 download tests"), 14f, Color.LTGRAY)
+
+                  val home = column()
+                  home.add(Globe(this, accent).apply { setOnClickListener { servers() } }, dp(210))
+                  home.addView(btn(t("⚡\nاتصال", "⚡\nConnect"), true) { servers() }.apply { textSize = 22f; background = shape(accent, Color.WHITE, 90) },
+                      LinearLayout.LayoutParams(dp(160), dp(160)).apply { gravity = Gravity.CENTER_HORIZONTAL })
+                  val (speedRow, speeds) = tiles(t("⬇️ دانلود", "⬇️ Download"), t("⬆️ آپلود", "⬆️ Upload"))
+                  down = speeds[0]; up = speeds[1]
+                  home.add(speedRow)
+                  net = txt(network(), 17f).apply { background = glass() }
+                  home.add(net)
+
+                  val speed = column()
+                  gauge = Gauge(this).apply { color = accent; setLayerType(View.LAYER_TYPE_SOFTWARE, null) }
+                  speed.add(gauge, dp(230))
+                  val (rowA, a) = tiles(t("دانلود Mbps", "Down Mbps"), t("آپلود Mbps", "Up Mbps"))
+                  val (rowB, b) = tiles("Ping ms", "Jitter ms", t("ناموفق", "Failed"))
+                  stats = a + b
+                  speed.add(rowA); speed.add(rowB)
+                  status = txt("", 14f, Color.LTGRAY)
+                  speed.add(status)
+                  speed.add(btn(t("شروع تست (حدود ۷ مگابایت)", "Start test (about 7 MB)"), true) { speedTest() }, dp(56))
+                  speed.add(txt(t("دانلود ۱۰ تست اخیر", "Last 10 downloads"), 14f, Color.LTGRAY))
                   chart = object : View(this) {
                       override fun onDraw(c: Canvas) {
                           val h = history(); val top = h.maxOrNull() ?: return
-                          val p = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = accent }
+                          val p = Paint(Paint.ANTI_ALIAS_FLAG).apply { textAlign = Paint.Align.CENTER; textSize = dp(10).toFloat() }
                           val w = width / 10f
                           h.forEachIndexed { i, v ->
-                              c.drawRoundRect(i * w + 8, height - height * v / top, (i + 1) * w - 8, height.toFloat(), 16f, 16f, p)
+                              val y = height - (height - dp(16)) * v / top
+                              p.color = accent; c.drawRoundRect(i * w + dp(3), y, (i + 1) * w - dp(3), height.toFloat(), 12f, 12f, p)
+                              p.color = Color.WHITE; c.drawText("%.1f".format(v), i * w + w / 2, y - dp(4), p)
                           }
                       }
                   }
-                  box.addView(chart, LinearLayout.LayoutParams(-1, 240))
-                  button(t("تست سرعت (حدود ۷ مگابایت)", "Speed test (about 7 MB)")) { speedTest() }
-                  button(t("تم: ", "Theme: ") + theme) {
-                      val names = themes.keys.toList()
-                      prefs.edit().putString("theme", names[(names.indexOf(theme) + 1) % names.size]).apply()
-                      redraw()
+                  speed.add(chart, dp(110))
+
+                  val network = column()
+                  score = txt("—", 22f, accent).apply { background = glass() }
+                  network.add(score)
+                  meters = listOf(
+                      Meter(this, "RSRP", "dBm", "> -80", -115f, -75f), Meter(this, "RSRQ", "dB", "> -10", -19f, -8f),
+                      Meter(this, "SINR", "dB", "> 20", 0f, 22f), Meter(this, "Wi-Fi", "dBm", "> -50", -85f, -45f),
+                      Meter(this, "Ping", "ms", "< 50", 300f, 40f), Meter(this, "Jitter", "ms", "< 30", 100f, 15f),
+                      Meter(this, "Loss", "%", "< 1", 10f, 0f), Meter(this, t("دانلود", "Download"), "Mbps", "> 25", 0f, 30f))
+                  val tips = listOf(t("قدرت سیگنال دکل", "Tower signal strength"), t("کیفیت و شلوغی", "Quality and load"),
+                      t("سیگنال در برابر نویز", "Signal against noise"), t("نزدیک مودم بهتر", "Closer to router is better"),
+                      t("از تست سرعت", "From speed test"), t("نوسان پینگ", "Ping variation"),
+                      t("درخواست ناموفق", "Failed requests"), t("از تست سرعت", "From speed test"))
+                  meters.chunked(2).forEachIndexed { rowIndex, pair ->
+                      val row = LinearLayout(this)
+                      pair.forEachIndexed { i, m ->
+                          val card = column().apply { background = glass(); addView(m, LinearLayout.LayoutParams(-1, dp(130))); addView(txt("ⓘ " + tips[rowIndex * 2 + i], 12f, Color.LTGRAY)) }
+                          row.addView(card, LinearLayout.LayoutParams(0, -2, 1f).apply { setMargins(dp(4), 0, dp(4), 0) })
+                      }
+                      network.add(row)
                   }
-                  button(t("English", "فارسی")) { prefs.edit().putBoolean("fa", !fa).apply(); redraw() }
-                  label("سازنده دوست دار ایران\nسید حسین موسوی مقدم\n۰۹۰۱۴۴۵۷۷۱۵\nخرید فیلتر شکن پرسرعت و بدون قطعی و قیمت مناسب در تلگرام پیام بدهید.", 15f, Color.LTGRAY)
-                  button(t("پیام در تلگرام", "Message on Telegram")) {
+                  measure()
+
+                  val settings = column()
+                  settings.add(txt(t("تم برنامه", "Theme"), 18f))
+                  themes.forEach { (name, hex) ->
+                      settings.add(btn(if (name == theme) "✓ $name" else name) {
+                          prefs.edit().putString("theme", name).apply(); redraw()
+                      }.apply { background = shape(Color.argb(40, 255, 255, 255), Color.parseColor(hex), 30) }, dp(52))
+                  }
+                  settings.add(btn(t("English", "فارسی")) { prefs.edit().putBoolean("fa", !fa).apply(); redraw() }, dp(52))
+                  settings.add(btn(t("سرورها، اشتراک و DNS", "Servers, subscriptions and DNS"), true) { servers() }, dp(56))
+
+                  val about = column()
+                  about.add(txt("سازنده دوست دار ایران\nسید حسین موسوی مقدم\n۰۹۰۱۴۴۵۷۷۱۵\n\nخرید فیلتر شکن پرسرعت و بدون قطعی و قیمت مناسب در تلگرام پیام بدهید.", 17f).apply {
+                      background = glass(); setPadding(dp(20), dp(24), dp(20), dp(24))
+                  })
+                  about.add(btn(t("پیام در تلگرام", "Message on Telegram"), true) {
                       try { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://t.me/+989014457715"))) }
                       catch (e: Exception) { Toast.makeText(this, "Telegram not found", Toast.LENGTH_SHORT).show() }
+                  }, dp(56))
+
+                  val pages = listOf(home, speed, network, settings, about)
+                  val names = listOf(t("🏠 خانه", "🏠 Home"), t("🚀 تست سرعت", "🚀 Speed test"), t("📶 کیفیت شبکه", "📶 Network"), t("⚙️ تنظیمات", "⚙️ Settings"), t("ℹ️ درباره ما", "ℹ️ About"))
+                  val body = FrameLayout(this)
+                  pages.forEachIndexed { i, p ->
+                      p.setPadding(dp(18), 0, dp(18), dp(24))
+                      body.addView(ScrollView(this).apply { addView(p); visibility = if (i == page) View.VISIBLE else View.GONE })
                   }
-                          val scroll = ScrollView(this).apply {
-                      background = GradientDrawable(GradientDrawable.Orientation.TL_BR, intArrayOf(Color.rgb(12, 18, 40), Color.rgb(36, 22, 70))); isFillViewport = true; addView(box)
-                  }
-                  val menu = LinearLayout(this).apply {
-                      orientation = LinearLayout.VERTICAL; setPadding(32, 120, 32, 32)
-                      setBackgroundColor(Color.argb(240, 24, 34, 70)); visibility = View.GONE; elevation = 24f
-                  }
-                  fun item(s: String, action: () -> Unit) = menu.addView(Button(this).apply {
-                      text = s; isAllCaps = false; setOnClickListener { menu.visibility = View.GONE; action() }
-                  })
-                  item(t("خانه", "Home")) { scroll.smoothScrollTo(0, 0) }
-                  item(t("سرورها و تنظیمات", "Servers and settings")) { startActivity(Intent().setClassName(packageName, "__MAIN__")) }
-                  item(t("تست سرعت", "Speed test")) { scroll.smoothScrollTo(0, gauge.top); speedTest() }
-                  item(t("درباره ما", "About")) { scroll.fullScroll(View.FOCUS_DOWN) }
-                  val fab = Button(this).apply {
-                      text = "☰"; textSize = 22f
-                      setOnClickListener {
-                          if (menu.visibility == View.VISIBLE) menu.visibility = View.GONE else {
-                              menu.visibility = View.VISIBLE; menu.alpha = 0f; menu.rotationY = 60f
-                              menu.animate().alpha(1f).rotationY(0f).setDuration(300).start()
-                          }
-                      }
+                  val heading = txt("SMART VPN PRO", 24f, accent).apply { setTypeface(null, Typeface.BOLD) }
+                  val menu = column().apply {
+                      setPadding(dp(16), dp(80), dp(16), dp(16)); elevation = dp(12).toFloat(); visibility = View.GONE
+                      background = shape(Color.argb(245, 24, 30, 62), accent)
                   }
                   drawer = menu
+                  names.forEachIndexed { i, name ->
+                      menu.add(btn(name) {
+                          page = i; menu.visibility = View.GONE
+                          for (k in pages.indices) body.getChildAt(k).visibility = if (k == i) View.VISIBLE else View.GONE
+                      }, dp(54))
+                  }
+                  val bar = FrameLayout(this).apply {
+                      addView(heading, FrameLayout.LayoutParams(-1, -1))
+                      addView(btn("☰") { menu.visibility = if (menu.visibility == View.VISIBLE) View.GONE else View.VISIBLE },
+                          FrameLayout.LayoutParams(dp(52), dp(52), Gravity.END or Gravity.CENTER_VERTICAL).apply { setMargins(dp(12), 0, dp(12), 0) })
+                  }
+                  val flag = LinearLayout(this).apply {
+                      listOf("#239F40", "#FFFFFF", "#DA0000").forEach {
+                          addView(View(this@HomeActivity).apply { setBackgroundColor(Color.parseColor(it)) }, LinearLayout.LayoutParams(0, -1, 1f))
+                      }
+                  }
+                  val main = column().apply {
+                      addView(bar, LinearLayout.LayoutParams(-1, dp(68)))
+                      addView(flag, LinearLayout.LayoutParams(-1, dp(3)))
+                      addView(body, LinearLayout.LayoutParams(-1, 0, 1f))
+                  }
                   setContentView(FrameLayout(this).apply {
-                      addView(scroll)
-                      addView(menu, FrameLayout.LayoutParams(600, -1, Gravity.END))
-                      addView(fab, FrameLayout.LayoutParams(150, 150, Gravity.BOTTOM or Gravity.END).apply { setMargins(32, 32, 32, 64) })
+                      fitsSystemWindows = true
+                      layoutDirection = if (fa) View.LAYOUT_DIRECTION_RTL else View.LAYOUT_DIRECTION_LTR
+                      background = GradientDrawable(GradientDrawable.Orientation.TL_BR, intArrayOf(Color.rgb(10, 16, 36), Color.rgb(40, 22, 74)))
+                      addView(main)
+                      addView(menu, FrameLayout.LayoutParams(dp(230), -1, Gravity.END))
                   })
               }
 
-              private var drawer: View? = null
-          
-              @Deprecated("Deprecated in Java")
-              override fun onBackPressed() {
-                  val d = drawer
-                  if (d != null && d.visibility == View.VISIBLE) d.visibility = View.GONE else super.onBackPressed()
-              }
-          
-              private fun redraw() { ui.removeCallbacks(tick); draw(); ui.post(tick) }
+              private fun redraw() { ui.removeCallbacks(tick); draw(); ui.postDelayed(tick, 1000) }
 
               private fun open(path: String) =
                   (URL("https://speed.cloudflare.com/$path").openConnection() as HttpURLConnection).apply {
                       connectTimeout = 5000; readTimeout = 10000; useCaches = false
                   }
 
-              private lateinit var chart: View
-              private fun history() = (prefs.getString("history", "") ?: "").split(",").mapNotNull { it.toFloatOrNull() }
-              private var testing = false
-          
               private fun speedTest() {
                   if (testing) return
                   testing = true
-                  result.text = t("در حال تست…", "Testing…")
+                  status.text = t("در حال تست…", "Testing…")
                   thread {
-                      var speed = 0f
                       val pings = mutableListOf<Long>()
                       repeat(10) {
                           try {
@@ -363,26 +484,31 @@ jobs:
                               pings.add((System.nanoTime() - start) / 1_000_000)
                           } catch (e: Exception) { }
                       }
-                      val text = try {
+                      var speeds: Pair<Double, Double>? = null
+                      try {
                           var start = System.nanoTime()
                           val got = open("__down?bytes=5000000").inputStream.use { it.readBytes().size }
-                          val down = got * 8000.0 / (System.nanoTime() - start)
-                          speed = down.toFloat()
+                          val d = got * 8000.0 / (System.nanoTime() - start)
                           val data = ByteArray(2_000_000)
                           start = System.nanoTime()
                           val c = open("__up").apply { doOutput = true; requestMethod = "POST"; setFixedLengthStreamingMode(data.size) }
                           c.outputStream.use { it.write(data) }
                           check(c.responseCode == 200)
-                          val up = data.size * 8000.0 / (System.nanoTime() - start)
-                          val jitter = pings.zipWithNext { a, b -> abs(a - b) }.average()
-                          "↓ %.1f Mbps   ↑ %.1f Mbps\nPing %d ms   Jitter %.0f ms\n".format(down, up, pings.minOrNull() ?: 0L, if (jitter.isNaN()) 0.0 else jitter) +
-                              t("درخواست ناموفق: ", "Failed requests: ") + (10 - pings.size) * 10 + "%"
-                      } catch (e: Exception) { t("تست انجام نشد. اینترنت را بررسی کنید.", "Test failed. Check your connection.") }
+                          speeds = d to data.size * 8000.0 / (System.nanoTime() - start)
+                      } catch (e: Exception) { }
                       ui.post {
-                          testing = false; result.text = text; gauge.value = speed
-                          if (speed > 0) {
-                              val h = (history() + speed).takeLast(10)
-                              prefs.edit().putString("history", h.joinToString(",")).apply()
+                          testing = false
+                          val s = speeds
+                          if (s == null) status.text = t("تست انجام نشد. اینترنت را بررسی کنید.", "Test failed. Check your connection.")
+                          else {
+                              val jitter = if (pings.size > 1) pings.zipWithNext { x, y -> abs(x - y) }.average() else 0.0
+                              val values = listOf("%.1f".format(s.first), "%.1f".format(s.second), "${pings.minOrNull() ?: 0L}",
+                                  "%.0f".format(jitter), "${(10 - pings.size) * 10}%")
+                              stats.forEachIndexed { i, v -> v.text = values[i] }
+                              prefs.edit().putString("last", "${s.first.toFloat()},${pings.minOrNull() ?: 0L},${jitter.toFloat()},${(10 - pings.size) * 10}").apply()
+                              status.text = t("تست کامل شد", "Test complete")
+                              gauge.value = s.first.toFloat()
+                              prefs.edit().putString("history", (history() + s.first.toFloat()).takeLast(10).joinToString(",")).apply()
                               chart.invalidate()
                           }
                       }
@@ -424,13 +550,13 @@ jobs:
 
       - uses: actions/upload-artifact@v4
         with:
-          name: SmartVPNPro-APK
+          name: PersianV2Ray-APK
           path: src/V2rayNG/app/build/outputs/apk/**/*.apk
           if-no-files-found: error
 
       - name: Publish APK
         run: |
           APK=$(find src/V2rayNG/app/build/outputs/apk -name '*arm64-v8a*.apk' | head -n1)
-          cp "$APK" SmartVPNPro.apk
+          cp "$APK" PersianV2Ray.apk
           gh release delete "build-${{ github.run_number }}" --repo "${{ github.repository }}" --yes || true
-          gh release create "build-${{ github.run_number }}" SmartVPNPro.apk --repo "${{ github.repository }}" --title "SMART VPN PRO ${{ github.run_number }}" --notes "arm64, theme $THEME"
+          gh release create "build-${{ github.run_number }}" PersianV2Ray.apk --repo "${{ github.repository }}" --title "SMART VPN PRO ${{ github.run_number }}" --notes "arm64, theme $THEME"
