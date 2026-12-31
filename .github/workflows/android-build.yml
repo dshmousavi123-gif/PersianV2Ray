@@ -5,6 +5,7 @@ on:
     branches:
       - main
       - feature/full-app-improvement
+      - feature/complete-persian-v2ray
   pull_request:
   workflow_dispatch:
 

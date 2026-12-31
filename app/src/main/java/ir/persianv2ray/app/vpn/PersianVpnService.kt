@@ -16,6 +16,7 @@ import android.os.Handler
 import android.os.HandlerThread
 import android.os.IBinder
 import android.os.ParcelFileDescriptor
+import android.os.SystemClock
 import android.system.OsConstants
 import android.util.Log
 import androidx.core.app.NotificationCompat
@@ -122,7 +123,7 @@ class PersianVpnService : VpnService(), PlatformInterface, CommandServerHandler 
                 }
             )
             check(tunnel != null) { "TUN interface was not established" }
-            VpnState.state.value = VpnUiState(VpnStatus.CONNECTED, "متصل", System.currentTimeMillis())
+            VpnState.state.value = VpnUiState(VpnStatus.CONNECTED, "متصل", SystemClock.elapsedRealtime())
             getSystemService<NotificationManager>()?.notify(NOTIFICATION_ID, notification("اتصال برقرار است"))
         } catch (exception: Exception) {
             Log.e(TAG, "sing-box startup failed (${exception.javaClass.simpleName})")

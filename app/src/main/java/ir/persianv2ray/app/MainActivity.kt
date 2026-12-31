@@ -1,6 +1,7 @@
 package ir.persianv2ray.app
 
 import android.app.Activity
+import android.content.ClipData
 import android.content.Intent
 import android.net.VpnService
 import android.content.Context
@@ -11,8 +12,10 @@ import android.graphics.BitmapFactory
 import android.net.Uri
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
-import android.telephony.PhoneStateListener
+import android.os.Build
+import android.os.SystemClock
 import android.telephony.SignalStrength
+import android.telephony.TelephonyCallback
 import android.telephony.TelephonyManager
 import android.os.Bundle
 import androidx.activity.ComponentActivity
@@ -43,10 +46,18 @@ import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Cloud
 import androidx.compose.material.icons.filled.ContentPaste
+import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.Home
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Palette
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Speed
+import androidx.compose.material.icons.filled.Star
+import androidx.compose.material.icons.filled.StarBorder
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -63,6 +74,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.foundation.text.KeyboardOptions
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import com.google.zxing.BarcodeFormat
@@ -72,8 +84,11 @@ import com.google.zxing.MultiFormatReader
 import com.google.zxing.RGBLuminanceSource
 import com.google.zxing.common.HybridBinarizer
 import ir.persianv2ray.app.vpn.ConfigParser
+import ir.persianv2ray.app.vpn.formatConnectionDuration
 import ir.persianv2ray.app.vpn.PersianVpnService
+import ir.persianv2ray.app.vpn.ServerConnectivityTester
 import ir.persianv2ray.app.vpn.ServerProfile
+import ir.persianv2ray.app.vpn.ServerProfileQuery
 import ir.persianv2ray.app.vpn.VpnProfileStore
 import ir.persianv2ray.app.vpn.VpnState
 import ir.persianv2ray.app.vpn.VpnStatus
@@ -88,15 +103,21 @@ private val skins = listOf(
 )
 data class PhoneNetworkState(val technology: String = "در حال بررسی", val signal: String = "نامشخص", val level: Int = 0, val transport: String = "در حال بررسی")
 
+private const val PHONE_PERMISSION_REQUIRED = "برای نمایش قدرت آنتن، مجوز تلفن لازم است"
+
 class MainActivity : ComponentActivity() {
     private val phoneState = mutableStateOf(PhoneNetworkState())
     private var telephonyManager: TelephonyManager? = null
-    private var signalListener: PhoneStateListener? = null
+    private var signalCallback: TelephonyCallback? = null
     private var pendingVpnConfig: String? = null
     private val phonePermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         refreshPhoneNetwork(granted)
     }
-    private fun refreshPhoneNetwork(hasPermission: Boolean = ActivityCompat.checkSelfPermission(this, Manifest.permission.READ_PHONE_STATE) == PackageManager.PERMISSION_GRANTED) {
+
+    private fun refreshPhoneNetwork(
+        hasPermission: Boolean = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+            ActivityCompat.checkSelfPermission(this, Manifest.permission.READ_PHONE_STATE) == PackageManager.PERMISSION_GRANTED
+    ) {
         val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
         val caps = cm.getNetworkCapabilities(cm.activeNetwork)
         val transport = when {
@@ -105,57 +126,64 @@ class MainActivity : ComponentActivity() {
             caps?.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) == true -> "اترنت"
             else -> "بدون اتصال"
         }
-        var technology = "نامشخص"
-        var signal = "برای نمایش قدرت آنتن، مجوز تلفن لازم است"
-        var level = 0
-        if (hasPermission) {
-            try {
-                signalListener?.let { previous ->
-                    telephonyManager?.listen(previous, PhoneStateListener.LISTEN_NONE)
-                }
-                signalListener = null
-                val tm = getSystemService(Context.TELEPHONY_SERVICE) as TelephonyManager
-                telephonyManager = tm
-                technology = if (transport == "وای‌فای") "وای‌فای" else networkTypeName(tm.dataNetworkType)
-                val listener = object : PhoneStateListener() {
-                    override fun onSignalStrengthsChanged(s: SignalStrength?) {
-                        super.onSignalStrengthsChanged(s)
-                        if (s != null) {
-                            val l = s.level.coerceIn(0, 4)
+        clearSignalCallback()
+        val technology = transport
+        when {
+            transport != "شبکه موبایل" -> {
+                phoneState.value = PhoneNetworkState(technology, "فقط برای شبکهٔ موبایل", 0, transport)
+            }
+            Build.VERSION.SDK_INT < Build.VERSION_CODES.S -> {
+                phoneState.value = PhoneNetworkState(technology, "نمایش سیگنال به Android 12 یا بالاتر نیاز دارد", 0, transport)
+            }
+            !hasPermission -> {
+                phoneState.value = PhoneNetworkState(technology, PHONE_PERMISSION_REQUIRED, 0, transport)
+            }
+            else -> {
+                try {
+                    val manager = getSystemService(Context.TELEPHONY_SERVICE) as TelephonyManager
+                    telephonyManager = manager
+                    val callback = object : TelephonyCallback(), TelephonyCallback.SignalStrengthsListener {
+                        override fun onSignalStrengthsChanged(signalStrength: SignalStrength) {
+                            val level = signalStrength.level.coerceIn(0, 4)
                             phoneState.value = phoneState.value.copy(
-                                signal = when (l) { 4 -> "عالی"; 3 -> "خوب"; 2 -> "متوسط"; 1 -> "ضعیف"; else -> "بسیار ضعیف" },
-                                level = l
+                                signal = when (level) {
+                                    4 -> "عالی"
+                                    3 -> "خوب"
+                                    2 -> "متوسط"
+                                    1 -> "ضعیف"
+                                    else -> "بسیار ضعیف"
+                                },
+                                level = level
                             )
                         }
                     }
+                    phoneState.value = PhoneNetworkState(technology, "در حال دریافت قدرت آنتن…", 0, transport)
+                    manager.registerTelephonyCallback(mainExecutor, callback)
+                    signalCallback = callback
+                } catch (_: SecurityException) {
+                    phoneState.value = PhoneNetworkState(technology, "دسترسی داده نشد", 0, transport)
+                } catch (_: Exception) {
+                    phoneState.value = PhoneNetworkState(technology, "قدرت آنتن در دسترس نیست", 0, transport)
                 }
-                signalListener = listener
-                @Suppress("DEPRECATION")
-                tm.listen(listener, PhoneStateListener.LISTEN_SIGNAL_STRENGTHS)
-                phoneState.value = PhoneNetworkState(technology, signal, level, transport)
-            } catch (_: SecurityException) {
-                phoneState.value = PhoneNetworkState(technology, "دسترسی داده نشد", 0, transport)
-            } catch (_: Exception) {
-                phoneState.value = PhoneNetworkState(technology, "نامشخص", 0, transport)
             }
-        } else {
-            phoneState.value = PhoneNetworkState(technology, signal, level, transport)
         }
     }
-    private fun networkTypeName(type: Int): String = when (type) {
-        TelephonyManager.NETWORK_TYPE_LTE -> "4G LTE"
-        TelephonyManager.NETWORK_TYPE_NR -> "5G"
-        TelephonyManager.NETWORK_TYPE_HSPAP, TelephonyManager.NETWORK_TYPE_HSPA, TelephonyManager.NETWORK_TYPE_HSUPA,
-        TelephonyManager.NETWORK_TYPE_HSDPA, TelephonyManager.NETWORK_TYPE_UMTS -> "3G"
-        TelephonyManager.NETWORK_TYPE_EDGE, TelephonyManager.NETWORK_TYPE_GPRS, TelephonyManager.NETWORK_TYPE_CDMA,
-        TelephonyManager.NETWORK_TYPE_1xRTT -> "2G"
-        TelephonyManager.NETWORK_TYPE_IWLAN -> "وای‌فای (IWLAN)"
-        TelephonyManager.NETWORK_TYPE_UNKNOWN -> "نامشخص"
-        else -> "شبکه موبایل"
+
+    private fun clearSignalCallback() {
+        val callback = signalCallback ?: return
+        signalCallback = null
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            telephonyManager?.unregisterTelephonyCallback(callback)
+        }
     }
-    override fun onResume() { super.onResume(); refreshPhoneNetwork() }
+
+    override fun onResume() {
+        super.onResume()
+        refreshPhoneNetwork()
+    }
+
     override fun onDestroy() {
-        signalListener?.let { telephonyManager?.listen(it, PhoneStateListener.LISTEN_NONE) }
+        clearSignalCallback()
         super.onDestroy()
     }
 
@@ -208,7 +236,11 @@ class MainActivity : ComponentActivity() {
                     startService(Intent(this, PersianVpnService::class.java).setAction(PersianVpnService.ACTION_STOP))
                 },
                 networkState = phoneState.value,
-                onRequestPhonePermission = { phonePermission.launch(Manifest.permission.READ_PHONE_STATE) }
+                onRequestPhonePermission = {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                        phonePermission.launch(Manifest.permission.READ_PHONE_STATE)
+                    }
+                }
             )
         }
     }
@@ -278,7 +310,20 @@ private fun PersianV2RayApp(
     var manualTls by remember { mutableStateOf(true) }
     var showProtocolPicker by remember { mutableStateOf(false) }
     var showThemes by remember { mutableStateOf(false) }
+    var searchQuery by remember { mutableStateOf("") }
+    var favoritesOnly by remember { mutableStateOf(false) }
+    var groupFilter by remember { mutableStateOf<String?>(null) }
+    var showGroupMenu by remember { mutableStateOf(false) }
+    var editingProfile by remember { mutableStateOf<ServerProfile?>(null) }
+    var editingName by remember { mutableStateOf("") }
+    var editingGroup by remember { mutableStateOf("") }
+    var editingConfig by remember { mutableStateOf("") }
+    var profilePendingDeletion by remember { mutableStateOf<ServerProfile?>(null) }
     var message by remember { mutableStateOf("برای شروع، یک کانفیگ معتبر وارد کنید.") }
+    var tcpTestRunning by remember { mutableStateOf(false) }
+    var tcpTestProfileId by remember { mutableStateOf<String?>(null) }
+    var tcpTestLatencyMillis by remember { mutableStateOf<Long?>(null) }
+    var tcpTestError by remember { mutableStateOf<String?>(null) }
     val qrImagePicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { imageUri ->
         if (imageUri != null) {
             importing = true
@@ -297,17 +342,39 @@ private fun PersianV2RayApp(
     var profiles by remember { mutableStateOf<List<ServerProfile>>(emptyList()) }
     var selectedProfileId by remember { mutableStateOf<String?>(null) }
     val vpnState by VpnState.state.collectAsState()
+    var elapsedRealtime by remember { mutableLongStateOf(SystemClock.elapsedRealtime()) }
+    LaunchedEffect(vpnState.connectedAt) {
+        while (vpnState.connectedAt != null) {
+            elapsedRealtime = SystemClock.elapsedRealtime()
+            delay(1_000)
+        }
+        elapsedRealtime = SystemClock.elapsedRealtime()
+    }
     LaunchedEffect(profileStore) {
         try {
-            profiles = profileStore.load()
-            selectedProfileId = profileStore.selectedId()?.takeIf { id -> profiles.any { it.id == id } }
+            val saved = withContext(Dispatchers.IO) {
+                profileStore.load() to profileStore.selectedId()
+            }
+            profiles = saved.first
+            selectedProfileId = saved.second?.takeIf { id -> profiles.any { it.id == id } }
                 ?: profiles.firstOrNull()?.id
-            profileStore.setSelectedId(selectedProfileId)
+            withContext(Dispatchers.IO) { profileStore.setSelectedId(selectedProfileId) }
         } catch (_: Exception) {
             message = "ذخیرهٔ سرورها خوانده نشد. داده‌های برنامه را بررسی کنید."
         }
     }
     val selectedProfile = profiles.firstOrNull { it.id == selectedProfileId } ?: profiles.firstOrNull()
+    LaunchedEffect(selectedProfileId, networkState.transport, vpnState.status) {
+        tcpTestProfileId = null
+        tcpTestLatencyMillis = null
+        tcpTestError = null
+    }
+    val visibleProfiles = remember(profiles, searchQuery, favoritesOnly, groupFilter) {
+        ServerProfileQuery.filter(profiles, searchQuery, favoritesOnly, groupFilter)
+    }
+    val profileGroups = remember(profiles) {
+        profiles.map { it.group.trim() }.filter(String::isNotEmpty).distinct().sorted()
+    }
     val transition = rememberInfiniteTransition(label = "connect")
     val pulse by transition.animateFloat(
         initialValue = 1f, targetValue = 1.045f,
@@ -319,7 +386,7 @@ private fun PersianV2RayApp(
         Scaffold(containerColor = skin.bg, bottomBar = {
             NavigationBar(containerColor = skin.panel) {
                 NavigationBarItem(selected = tab == 0, onClick = { tab = 0 }, icon = { Icon(Icons.Default.Home, null) }, label = { Text("اتصال") })
-                NavigationBarItem(selected = tab == 1, onClick = { tab = 1 }, icon = { Icon(Icons.Default.Speed, null) }, label = { Text("تست سرعت") })
+                NavigationBarItem(selected = tab == 1, onClick = { tab = 1 }, icon = { Icon(Icons.Default.Speed, null) }, label = { Text("تأخیر سرور") })
                 NavigationBarItem(selected = tab == 2, onClick = { tab = 2 }, icon = { Icon(Icons.Default.ContentPaste, null) }, label = { Text("تغییر لینک") })
                 NavigationBarItem(selected = tab == 3, onClick = { tab = 3 }, icon = { Icon(Icons.Default.Palette, null) }, label = { Text("تم‌ها") })
             }
@@ -389,6 +456,15 @@ private fun PersianV2RayApp(
                                         fontSize = 11.sp
                                     )
                                 }
+                                vpnState.connectedAt?.let { startedAt ->
+                                    if (connected) {
+                                        Text(
+                                            "مدت اتصال: ${formatConnectionDuration(startedAt, elapsedRealtime)}",
+                                            color = if (skin.dark) Color.LightGray else Color(0xFF52645A),
+                                            fontSize = 11.sp
+                                        )
+                                    }
+                                }
                             }
                         }
                         Spacer(Modifier.height(14.dp))
@@ -404,6 +480,56 @@ private fun PersianV2RayApp(
                             Text("سرورهای من", color = if (skin.dark) Color.White else Color(0xFF17251F), fontWeight = FontWeight.Bold, fontSize = 16.sp)
                             Text("${profiles.size} کانفیگ", color = skin.accent, fontSize = 12.sp)
                         }
+                        if (profiles.isNotEmpty()) {
+                            OutlinedTextField(
+                                value = searchQuery,
+                                onValueChange = { searchQuery = it },
+                                modifier = Modifier.fillMaxWidth(),
+                                singleLine = true,
+                                label = { Text("جست‌وجوی سرور") },
+                                leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) }
+                            )
+                            Row(
+                                Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                FilterChip(
+                                    selected = favoritesOnly,
+                                    onClick = { favoritesOnly = !favoritesOnly },
+                                    label = { Text("علاقه‌مندی‌ها") },
+                                    leadingIcon = { Icon(Icons.Default.Star, contentDescription = null) }
+                                )
+                                Box {
+                                    TextButton(onClick = { showGroupMenu = true }) {
+                                        Icon(Icons.Default.Folder, contentDescription = null)
+                                        Spacer(Modifier.width(4.dp))
+                                        Text(groupFilter ?: "همهٔ گروه‌ها")
+                                    }
+                                    DropdownMenu(
+                                        expanded = showGroupMenu,
+                                        onDismissRequest = { showGroupMenu = false }
+                                    ) {
+                                        DropdownMenuItem(
+                                            text = { Text("همهٔ گروه‌ها") },
+                                            onClick = {
+                                                groupFilter = null
+                                                showGroupMenu = false
+                                            }
+                                        )
+                                        profileGroups.forEach { group ->
+                                            DropdownMenuItem(
+                                                text = { Text(group) },
+                                                onClick = {
+                                                    groupFilter = group
+                                                    showGroupMenu = false
+                                                }
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
                         if (profiles.isEmpty()) {
                             Card(colors = CardDefaults.cardColors(containerColor = skin.panel), shape = RoundedCornerShape(18.dp), modifier = Modifier.fillMaxWidth()) {
                                 Column(Modifier.padding(16.dp), horizontalAlignment = Alignment.CenterHorizontally) {
@@ -412,30 +538,72 @@ private fun PersianV2RayApp(
                                     Text("از بخش «تغییر لینک» لینک سرور را وارد کنید", color = if (skin.dark) Color.LightGray else Color.Gray, fontSize = 11.sp)
                                 }
                             }
+                        } else if (visibleProfiles.isEmpty()) {
+                            InfoCard(skin, "سروری با این عبارت یا فیلتر پیدا نشد.")
                         } else {
                             LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.weight(1f, fill = false)) {
-                                items(profiles) { profile ->
+                                items(visibleProfiles, key = { it.id }) { profile ->
                                     ServerRow(
                                         profile = profile,
                                         skin = skin,
                                         selected = profile.id == selectedProfile?.id,
                                         connected = connected && profile.id == selectedProfile?.id,
+                                        profileInUse = profile.id == selectedProfile?.id &&
+                                            vpnState.status !in setOf(VpnStatus.DISCONNECTED, VpnStatus.ERROR),
+                                        operationPending = importing,
                                         onSelect = {
-                                            selectedProfileId = profile.id
-                                            profileStore.setSelectedId(profile.id)
+                                            if (profile.id != selectedProfileId &&
+                                                vpnState.status !in setOf(VpnStatus.DISCONNECTED, VpnStatus.ERROR)
+                                            ) {
+                                                message = "برای تغییر سرور، ابتدا اتصال فعلی را قطع کنید."
+                                            } else {
+                                                selectedProfileId = profile.id
+                                                profileStore.setSelectedId(profile.id)
+                                            }
+                                        },
+                                        onToggleFavorite = {
+                                            importing = true
+                                            scope.launch {
+                                                try {
+                                                    profiles = withContext(Dispatchers.IO) {
+                                                        profileStore.update(profile.copy(favorite = !profile.favorite))
+                                                        profileStore.load()
+                                                    }
+                                                } catch (_: Exception) {
+                                                    message = "به‌روزرسانی علاقه‌مندی انجام نشد."
+                                                } finally {
+                                                    importing = false
+                                                }
+                                            }
+                                        },
+                                        onEdit = {
+                                            editingProfile = profile
+                                            editingName = profile.name
+                                            editingGroup = profile.group
+                                            editingConfig = profile.config
+                                        },
+                                        onCopy = {
+                                            try {
+                                                val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                                clipboard.setPrimaryClip(ClipData.newPlainText("کانفیگ VPN", profile.config))
+                                                message = "JSON کانفیگ کپی شد."
+                                            } catch (_: Exception) {
+                                                message = "کپی کانفیگ انجام نشد."
+                                            }
+                                        },
+                                        onShare = {
+                                            try {
+                                                val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                                                    type = "text/plain"
+                                                    putExtra(Intent.EXTRA_TEXT, profile.config)
+                                                }
+                                                context.startActivity(Intent.createChooser(shareIntent, "اشتراک‌گذاری کانفیگ"))
+                                            } catch (_: Exception) {
+                                                message = "اشتراک‌گذاری کانفیگ انجام نشد."
+                                            }
                                         },
                                         onDelete = {
-                                            try {
-                                                profileStore.remove(profile.id)
-                                                profiles = profileStore.load()
-                                                if (selectedProfileId == profile.id) {
-                                                    selectedProfileId = profiles.firstOrNull()?.id
-                                                    profileStore.setSelectedId(selectedProfileId)
-                                                }
-                                                message = "سرور حذف شد."
-                                            } catch (_: Exception) {
-                                                message = "حذف سرور انجام نشد."
-                                            }
+                                            profilePendingDeletion = profile
                                         }
                                     )
                                 }
@@ -444,12 +612,74 @@ private fun PersianV2RayApp(
                         Spacer(Modifier.weight(1f))
                         Spacer(Modifier.height(8.dp))
                     }
-                    1 -> {
-                        Text("آزمایش کیفیت اتصال", color = if (skin.dark) Color.White else Color.DarkGray, fontSize = 20.sp, fontWeight = FontWeight.Bold)
+                    1 -> Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
+                        Text("اندازه‌گیری تأخیر سرور", color = if (skin.dark) Color.White else Color.DarkGray, fontSize = 20.sp, fontWeight = FontWeight.Bold)
                         Spacer(Modifier.height(10.dp))
-                        InfoCard(skin, "تست سرعت و پینگ پس از اتصال موتور VPN فعال می‌شود. نتیجه واقعی نمایش داده خواهد شد؛ عدد ساختگی نشان داده نمی‌شود.")
+                        InfoCard(
+                            skin,
+                            "این آزمون فقط برقراری اتصال TCP به نشانی و درگاه سرور را می‌سنجد؛ اعتبار کانفیگ، ورود پروتکل یا دسترسی اینترنت از تونل را تأیید نمی‌کند."
+                        )
                         Spacer(Modifier.height(12.dp))
-                        StatCard("کیفیت شبکه", "در انتظار تست", "—", skin, Modifier.fillMaxWidth())
+                        if (selectedProfile == null) {
+                            InfoCard(skin, "برای آزمون، ابتدا یک سرور انتخاب یا اضافه کنید.")
+                        } else {
+                            Text(
+                                "سرور: ${selectedProfile.name} (${selectedProfile.host}:${selectedProfile.port})",
+                                color = if (skin.dark) Color.LightGray else Color.DarkGray,
+                                fontSize = 13.sp
+                            )
+                            Spacer(Modifier.height(8.dp))
+                            val vpnBusy = vpnState.status !in setOf(VpnStatus.DISCONNECTED, VpnStatus.ERROR)
+                            val endpointAvailable = selectedProfile.host.isNotBlank() &&
+                                selectedProfile.port in 1..65535
+                            if (!endpointAvailable) {
+                                InfoCard(skin, "این JSON نشانی و درگاه معتبر برای آزمون TCP ندارد.")
+                            } else if (vpnBusy) {
+                                InfoCard(skin, "برای جلوگیری از عبور آزمون از تونل، ابتدا VPN را قطع کنید.")
+                            }
+                            Button(
+                                enabled = !tcpTestRunning && !vpnBusy && endpointAvailable,
+                                onClick = {
+                                    val testedProfile = selectedProfile
+                                    tcpTestRunning = true
+                                    tcpTestProfileId = testedProfile.id
+                                    tcpTestLatencyMillis = null
+                                    tcpTestError = null
+                                    scope.launch {
+                                        try {
+                                            tcpTestLatencyMillis = withContext(Dispatchers.IO) {
+                                                ServerConnectivityTester.measureTcpConnectMillis(
+                                                    testedProfile.host,
+                                                    testedProfile.port
+                                                )
+                                            }
+                                        } catch (_: java.net.SocketTimeoutException) {
+                                            tcpTestError = "در مهلت ۵ ثانیه‌ای پاسخی از درگاه سرور دریافت نشد."
+                                        } catch (_: Exception) {
+                                            tcpTestError = "اتصال TCP برقرار نشد. نشانی، درگاه و وضعیت شبکه را بررسی کنید."
+                                        } finally {
+                                            tcpTestRunning = false
+                                        }
+                                    }
+                                },
+                                modifier = Modifier.fillMaxWidth(),
+                                colors = ButtonDefaults.buttonColors(containerColor = skin.accent)
+                            ) {
+                                Text(if (tcpTestRunning) "در حال آزمون…" else "آزمون اتصال TCP")
+                            }
+                            if (tcpTestProfileId == selectedProfile.id) {
+                                when {
+                                    tcpTestLatencyMillis != null -> StatCard(
+                                        "زمان برقراری TCP",
+                                        tcpTestLatencyMillis?.toString().orEmpty(),
+                                        "میلی‌ثانیه",
+                                        skin,
+                                        Modifier.fillMaxWidth()
+                                    )
+                                    tcpTestError != null -> InfoCard(skin, tcpTestError.orEmpty())
+                                }
+                            }
+                        }
                     }
                     2 -> Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
                         Text("افزودن یا تغییر لینک", color = if (skin.dark) Color.White else Color.DarkGray, fontSize = 20.sp, fontWeight = FontWeight.Bold)
@@ -684,6 +914,122 @@ private fun PersianV2RayApp(
                                 }.padding(10.dp)
                             )
                         }
+                        editingProfile?.let { profile ->
+                            AlertDialog(
+                                onDismissRequest = { editingProfile = null },
+                                title = { Text("ویرایش مشخصات سرور") },
+                                text = {
+                                    Column(
+                                        Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState()),
+                                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        OutlinedTextField(
+                                            value = editingName,
+                                            onValueChange = { editingName = it },
+                                            label = { Text("نام سرور") },
+                                            singleLine = true
+                                        )
+                                        OutlinedTextField(
+                                            value = editingGroup,
+                                            onValueChange = { editingGroup = it },
+                                            label = { Text("گروه (اختیاری)") },
+                                            singleLine = true
+                                        )
+                                        OutlinedTextField(
+                                            value = editingConfig,
+                                            onValueChange = { editingConfig = it },
+                                            label = { Text("کانفیگ JSON sing-box") },
+                                            minLines = 4,
+                                            maxLines = 10
+                                        )
+                                    }
+                                },
+                                confirmButton = {
+                                    TextButton(
+                                        enabled = !importing,
+                                        onClick = {
+                                            importing = true
+                                            scope.launch {
+                                                try {
+                                                    val parsed = withContext(Dispatchers.IO) {
+                                                        ConfigParser.parseImport(editingConfig).single()
+                                                    }
+                                                    profiles = withContext(Dispatchers.IO) {
+                                                        profileStore.update(
+                                                            profile.copy(
+                                                                name = editingName,
+                                                                group = editingGroup,
+                                                                protocol = parsed.protocol,
+                                                                host = parsed.host,
+                                                                port = parsed.port,
+                                                                config = parsed.config
+                                                            )
+                                                        )
+                                                        profileStore.load()
+                                                    }
+                                                    message = "مشخصات و کانفیگ سرور ذخیره شد."
+                                                    editingProfile = null
+                                                } catch (exception: IllegalArgumentException) {
+                                                    message = exception.message ?: "مشخصات سرور معتبر نیست."
+                                                } catch (_: Exception) {
+                                                    message = "ذخیرهٔ مشخصات سرور انجام نشد."
+                                                } finally {
+                                                    importing = false
+                                                }
+                                            }
+                                        }
+                                    ) { Text(if (importing) "در حال اعتبارسنجی…" else "ذخیره") }
+                                },
+                                dismissButton = {
+                                    TextButton(onClick = { editingProfile = null }) { Text("انصراف") }
+                                }
+                            )
+                        }
+                        profilePendingDeletion?.let { profile ->
+                            AlertDialog(
+                                onDismissRequest = { profilePendingDeletion = null },
+                                title = { Text("حذف سرور") },
+                                text = { Text("«${profile.name}» از فهرست حذف شود؟") },
+                                confirmButton = {
+                                    TextButton(
+                                        enabled = !importing,
+                                        onClick = {
+                                            if (profile.id == selectedProfile?.id &&
+                                                vpnState.status !in setOf(VpnStatus.DISCONNECTED, VpnStatus.ERROR)
+                                            ) {
+                                                message = "ابتدا اتصال این سرور را قطع کنید."
+                                            } else {
+                                                importing = true
+                                                scope.launch {
+                                                    try {
+                                                        val updated = withContext(Dispatchers.IO) {
+                                                            profileStore.remove(profile.id)
+                                                            profileStore.load()
+                                                        }
+                                                        profiles = updated
+                                                        if (selectedProfileId == profile.id) {
+                                                            selectedProfileId = profiles.firstOrNull()?.id
+                                                            withContext(Dispatchers.IO) {
+                                                                profileStore.setSelectedId(selectedProfileId)
+                                                            }
+                                                        }
+                                                        message = "سرور حذف شد."
+                                                        profilePendingDeletion = null
+                                                    } catch (_: Exception) {
+                                                        message = "حذف سرور انجام نشد."
+                                                    } finally {
+                                                        importing = false
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    ) { Text(if (importing) "در حال ذخیره…" else "حذف") }
+                                },
+                                dismissButton = {
+                                    TextButton(onClick = { profilePendingDeletion = null }) { Text("انصراف") }
+                                }
+                            )
+                        }
                     }
                 },
                 confirmButton = { TextButton(onClick = { showThemes = false }) { Text("بستن") } }
@@ -716,9 +1062,16 @@ private fun ServerRow(
     skin: Skin,
     selected: Boolean,
     connected: Boolean,
+    profileInUse: Boolean,
+    operationPending: Boolean,
     onSelect: () -> Unit,
+    onToggleFavorite: () -> Unit,
+    onEdit: () -> Unit,
+    onCopy: () -> Unit,
+    onShare: () -> Unit,
     onDelete: () -> Unit
 ) {
+    var menuExpanded by remember(profile.id) { mutableStateOf(false) }
     Card(
         colors = CardDefaults.cardColors(containerColor = skin.panel),
         border = if (selected) BorderStroke(1.dp, skin.accent) else null,
@@ -732,7 +1085,11 @@ private fun ServerRow(
                 .padding(12.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Icon(Icons.Default.Bolt, null, tint = skin.accent)
+            Icon(
+                if (profile.favorite) Icons.Default.Star else Icons.Default.Bolt,
+                contentDescription = if (profile.favorite) "سرور محبوب" else null,
+                tint = skin.accent
+            )
             Spacer(Modifier.width(9.dp))
             Column(Modifier.weight(1f)) {
                 Text(profile.name, color = if (skin.dark) Color.White else Color.DarkGray, fontWeight = FontWeight.Bold)
@@ -741,15 +1098,74 @@ private fun ServerRow(
                     color = if (skin.dark) Color.LightGray else Color.Gray,
                     fontSize = 10.sp
                 )
+                if (profile.group.isNotBlank()) {
+                    Text(
+                        "گروه: ${profile.group}",
+                        color = if (skin.dark) Color.LightGray else Color.Gray,
+                        fontSize = 10.sp
+                    )
+                }
             }
             if (connected) {
                 Text("متصل", color = skin.accent, fontSize = 10.sp)
             } else if (selected) {
                 Text("انتخاب‌شده", color = skin.accent, fontSize = 10.sp)
             }
-            if (!connected) {
-                IconButton(onClick = onDelete) {
-                    Icon(Icons.Default.Delete, "حذف ${profile.name}", tint = skin.accent)
+            Box {
+                IconButton(onClick = { menuExpanded = true }) {
+                    Icon(Icons.Default.MoreVert, "گزینه‌های ${profile.name}", tint = skin.accent)
+                }
+                DropdownMenu(
+                    expanded = menuExpanded,
+                    onDismissRequest = { menuExpanded = false }
+                ) {
+                    DropdownMenuItem(
+                        text = { Text(if (profile.favorite) "حذف از علاقه‌مندی‌ها" else "افزودن به علاقه‌مندی‌ها") },
+                        leadingIcon = {
+                            Icon(if (profile.favorite) Icons.Default.StarBorder else Icons.Default.Star, null)
+                        },
+                        enabled = !operationPending,
+                        onClick = {
+                            menuExpanded = false
+                            onToggleFavorite()
+                        }
+                    )
+                    DropdownMenuItem(
+                        text = { Text("ویرایش مشخصات و کانفیگ") },
+                        leadingIcon = { Icon(Icons.Default.Edit, null) },
+                        enabled = !profileInUse && !operationPending,
+                        onClick = {
+                            menuExpanded = false
+                            onEdit()
+                        }
+                    )
+                    DropdownMenuItem(
+                        text = { Text("کپی JSON کانفیگ") },
+                        leadingIcon = { Icon(Icons.Default.ContentCopy, null) },
+                        onClick = {
+                            menuExpanded = false
+                            onCopy()
+                        }
+                    )
+                    DropdownMenuItem(
+                        text = { Text("اشتراک‌گذاری JSON") },
+                        leadingIcon = { Icon(Icons.Default.Share, null) },
+                        onClick = {
+                            menuExpanded = false
+                            onShare()
+                        }
+                    )
+                    if (!profileInUse) {
+                        DropdownMenuItem(
+                            text = { Text("حذف سرور") },
+                            leadingIcon = { Icon(Icons.Default.Delete, null) },
+                            enabled = !operationPending,
+                            onClick = {
+                                menuExpanded = false
+                                onDelete()
+                            }
+                        )
+                    }
                 }
             }
         }
@@ -777,7 +1193,7 @@ private fun NetworkStatusCard(state: PhoneNetworkState, skin: Skin, onRequestPer
             }
             Spacer(Modifier.height(4.dp))
             Text("مسیر اینترنت: ${state.transport}", color = if (skin.dark) Color.LightGray else Color(0xFF52645A), fontSize = 11.sp)
-            if (state.signal.startsWith("برای نمایش")) {
+            if (state.signal == PHONE_PERMISSION_REQUIRED) {
                 TextButton(onClick = onRequestPermission) { Text("اجازه نمایش قدرت آنتن", color = skin.accent, fontSize = 11.sp) }
             }
             Text("این شاخص قدرت سیگنال رادیویی موبایل است؛ در وای‌فای معیار کیفیت، وضعیت اتصال وای‌فای است.", color = if (skin.dark) Color.Gray else Color(0xFF78877F), fontSize = 9.sp)

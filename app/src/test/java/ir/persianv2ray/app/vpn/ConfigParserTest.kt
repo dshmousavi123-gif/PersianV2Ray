@@ -144,5 +144,7 @@ class ConfigParserTest {
             )
         val imported = ConfigParser.parseImport(safeJson.toString()).single()
         assertTrue(JSONObject(imported.config).getJSONObject("log").getBoolean("disabled"))
+        assertEquals("example.org", imported.host)
+        assertEquals(443, imported.port)
     }
 }

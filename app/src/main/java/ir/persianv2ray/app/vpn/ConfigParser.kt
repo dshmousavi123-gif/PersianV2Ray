@@ -6,6 +6,7 @@ import java.net.URI
 import java.net.URLDecoder
 import java.nio.charset.StandardCharsets
 import java.util.Base64
+import java.util.Locale
 import java.util.UUID
 
 data class ServerProfile(
@@ -15,7 +16,9 @@ data class ServerProfile(
     val host: String,
     val port: Int,
     val config: String,
-    val source: String
+    val source: String,
+    val favorite: Boolean = false,
+    val group: String = ""
 )
 
 object ConfigParser {
@@ -58,7 +61,7 @@ object ConfigParser {
     fun parseLink(rawLink: String): ServerProfile {
         val value = rawLink.trim()
         require(value.isNotEmpty()) { "لینک خالی است." }
-        val scheme = value.substringBefore("://", "").lowercase()
+        val scheme = value.substringBefore("://", "").lowercase(Locale.ROOT)
         require(scheme in supportedProtocols) { "پروتکل این لینک پشتیبانی نمی‌شود." }
         return when (scheme) {
             "vmess" -> parseVmess(value)
@@ -75,7 +78,7 @@ object ConfigParser {
         name: String,
         tlsEnabled: Boolean
     ): ServerProfile {
-        val normalizedProtocol = protocol.lowercase()
+        val normalizedProtocol = protocol.lowercase(Locale.ROOT)
         require(normalizedProtocol in setOf("vless", "vmess", "trojan", "shadowsocks")) {
             "پروتکل انتخاب‌شده پشتیبانی نمی‌شود."
         }
@@ -125,7 +128,14 @@ object ConfigParser {
                 .put("enabled", true)
                 .put("server_name", serverHost))
         }
-        return profile(name.trim().ifBlank { serverHost }, normalizedProtocol.uppercase(), serverHost, serverPort, outbound, "manual")
+        return profile(
+            name.trim().ifBlank { serverHost },
+            normalizedProtocol.uppercase(Locale.ROOT),
+            serverHost,
+            serverPort,
+            outbound,
+            "manual"
+        )
     }
 
     private fun parseUriProtocol(value: String, scheme: String): ServerProfile {
@@ -166,7 +176,7 @@ object ConfigParser {
 
         addTransport(outbound, params)
         addTls(outbound, params, host, scheme == "trojan")
-        return profile(profileName, scheme.uppercase(), host, port, outbound, "link")
+        return profile(profileName, scheme.uppercase(Locale.ROOT), host, port, outbound, "link")
     }
 
     private fun parseVmess(value: String): ServerProfile {
@@ -289,9 +299,9 @@ object ConfigParser {
         return ServerProfile(
             id = UUID.randomUUID().toString(),
             name = "کانفیگ sing-box",
-            protocol = supportedOutbound.getString("type").uppercase(),
-            host = "—",
-            port = 0,
+            protocol = supportedOutbound.getString("type").uppercase(Locale.ROOT),
+            host = supportedOutbound.optString("server", "—").ifBlank { "—" },
+            port = supportedOutbound.optInt("server_port", 0).takeIf { it in 1..65535 } ?: 0,
             config = root.toString(),
             source = "JSON"
         )
