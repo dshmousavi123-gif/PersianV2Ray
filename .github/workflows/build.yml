@@ -25,7 +25,7 @@ jobs:
 
       - name: Get latest v2rayNG release
         run: |
-          TAG=$(gh release view -R 2dust/v2rayNG --json tagName -q .tagName)
+          TAG=2.3.15
           echo "TAG=$TAG" >> "$GITHUB_ENV"
           git clone --recursive --branch "$TAG" https://github.com/2dust/v2rayNG src
 
@@ -96,12 +96,14 @@ jobs:
           cat > res/drawable/smart_icon.xml <<'XML'
           <vector xmlns:android="http://schemas.android.com/apk/res/android"
               android:width="108dp" android:height="108dp" android:viewportWidth="108" android:viewportHeight="108">
-              <path android:fillColor="#239F40" android:pathData="M30,4h48a26,26 0,0 1,26 26v8H4v-8a26,26 0,0 1,26 -26z"/>
-              <path android:fillColor="#FFFFFF" android:pathData="M4,38h100v32H4z"/>
-              <path android:fillColor="#DA0000" android:pathData="M4,70h100v8a26,26 0,0 1,-26 26h-48a26,26 0,0 1,-26 -26z"/>
-              <path android:fillColor="#D9A521" android:pathData="M32,32h44v44h-44zM54,23L85,54L54,85L23,54z"/>
-              <path android:fillColor="#0C1228" android:pathData="M54,31a23,23 0,1 1,-0.1 0z"/>
-              <path android:fillColor="#2DE6D7" android:pathData="M39,41h9l6,17l6,-17h9l-11,27h-8z"/>
+              <path android:fillColor="#0A1230" android:strokeColor="#2DE6D7" android:strokeWidth="2" android:strokeLineJoin="round" android:strokeLineCap="round" android:pathData="M30,3h48a27,27 0,0 1,27 27v48a27,27 0,0 1,-27 27h-48a27,27 0,0 1,-27 -27v-48a27,27 0,0 1,27 -27z"/>
+              <path android:fillColor="#00000000" android:strokeColor="#3345C9FF" android:strokeWidth="1.5" android:strokeLineJoin="round" android:strokeLineCap="round" android:pathData="M54,8a46,46 0,1 1,-0.1 0z"/>
+              <path android:fillColor="#239F40" android:pathData="M54,14L87,26V43H21V26Z"/>
+              <path android:fillColor="#FFFFFF" android:pathData="M21,43H87V55C87,59 86,62 85,65H23C22,62 21,59 21,55Z"/>
+              <path android:fillColor="#DA0000" android:pathData="M23,65H85C79,80 68,89 54,96C40,89 29,80 23,65Z"/>
+              <path android:fillColor="#00000000" android:strokeColor="#E0B44C" android:strokeWidth="3" android:strokeLineJoin="round" android:strokeLineCap="round" android:pathData="M54,14L87,26V55C87,75 73,87 54,96C35,87 21,75 21,55V26Z"/>
+              <path android:fillColor="#E60A1230" android:strokeColor="#E0B44C" android:strokeWidth="1.5" android:strokeLineJoin="round" android:strokeLineCap="round" android:pathData="M54,30L62,45L78,38L71,54L85,62L68,65L70,82L54,72L38,82L40,65L23,62L37,54L30,38L46,45Z"/>
+              <path android:fillColor="#00000000" android:strokeColor="#2DE6D7" android:strokeWidth="6" android:strokeLineJoin="round" android:strokeLineCap="round" android:pathData="M43,48L54,70L65,48"/>
           </vector>
           XML
           mkdir -p java/smartvpn
@@ -109,6 +111,17 @@ jobs:
           package smartvpn
 
           import android.app.Activity
+          import android.net.VpnService
+          import androidx.core.content.ContextCompat
+          import com.v2ray.ang.AppConfig
+          import com.v2ray.ang.core.CoreConfigManager
+          import com.v2ray.ang.core.CoreNativeManager
+          import com.v2ray.ang.core.LauncherManager
+          import com.v2ray.ang.handler.AngConfigManager
+          import com.v2ray.ang.handler.MmkvManager
+          import com.v2ray.ang.handler.SettingsManager
+          import com.v2ray.ang.helper.MessageHelper
+          import java.util.concurrent.Executors
           import android.content.*
           import android.graphics.*
           import android.graphics.drawable.GradientDrawable
@@ -207,6 +220,44 @@ jobs:
               }
           }
 
+          class Aurora(context: Context, private val tint: Int) : View(context) {
+              private val p = Paint(Paint.ANTI_ALIAS_FLAG)
+              override fun onDraw(c: Canvas) {
+                  val w = width.toFloat(); val h = height.toFloat()
+                  val time = (SystemClock.uptimeMillis() % 20000) / 20000f * 6.2832f
+                  c.drawColor(Color.rgb(8, 13, 32))
+                  listOf(tint, Color.rgb(112, 70, 255), Color.rgb(255, 80, 170)).forEachIndexed { i, color ->
+                      val x = w * (0.5f + 0.4f * Math.cos((time + i * 2.1f).toDouble()).toFloat())
+                      val y = h * (0.2f + i * 0.3f + 0.07f * Math.sin((time * 2 + i).toDouble()).toFloat())
+                      p.shader = RadialGradient(x, y, w * 0.75f, (color and 0x00FFFFFF) or 0x50000000, color and 0x00FFFFFF, Shader.TileMode.CLAMP)
+                      c.drawCircle(x, y, w * 0.75f, p)
+                  }
+                  p.shader = null; p.color = Color.WHITE
+                  for (i in 0 until 45) {
+                      p.alpha = (60 + 60 * Math.sin((time * 5 + i).toDouble())).toInt()
+                      c.drawCircle((i * 137 % 101) / 101f * w, (i * 71 % 97) / 97f * h, 1.5f + i % 3, p)
+                  }
+                  postInvalidateDelayed(50)
+              }
+          }
+
+          class Halo(context: Context, private val tint: Int) : View(context) {
+              private val p = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeCap = Paint.Cap.ROUND }
+              override fun onDraw(c: Canvas) {
+                  val x = width / 2f; val y = height / 2f; val r = minOf(x, y)
+                  val time = (SystemClock.uptimeMillis() % 2400) / 2400f
+                  for (k in 0..2) {
+                      val f = (time + k / 3f) % 1f
+                      p.strokeWidth = 4f; p.color = tint; p.alpha = (150 * (1 - f)).toInt()
+                      c.drawCircle(x, y, r * (0.74f + 0.25f * f), p)
+                  }
+                  p.alpha = 255; p.strokeWidth = 10f
+                  val a = r * 0.86f
+                  for (k in 0..2) c.drawArc(x - a, y - a, x + a, y + a, time * 360f + k * 120f, 55f, false, p)
+                  postInvalidateDelayed(33)
+              }
+          }
+
           class HomeActivity : Activity() {
               private lateinit var meters: List<Meter>
               private lateinit var score: TextView
@@ -236,7 +287,9 @@ jobs:
               private fun shape(fill: Int, line: Int, round: Int = 22) = GradientDrawable().apply {
                   setColor(fill); cornerRadius = dp(round).toFloat(); setStroke(dp(1), line)
               }
-              private fun glass() = shape(Color.argb(28, 255, 255, 255), Color.argb(60, 255, 255, 255))
+              private fun glass() = GradientDrawable(GradientDrawable.Orientation.TL_BR, intArrayOf(Color.argb(55, 255, 255, 255), Color.argb(14, 255, 255, 255))).apply {
+                  cornerRadius = dp(22).toFloat(); setStroke(dp(1), Color.argb(75, 255, 255, 255))
+              }
               private fun column() = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
               private fun txt(s: String, size: Float, color: Int = Color.WHITE) = TextView(this).apply {
                   text = s; textSize = size; setTextColor(color); gravity = Gravity.CENTER
@@ -272,6 +325,12 @@ jobs:
                       val r = TrafficStats.getTotalRxBytes(); val s = TrafficStats.getTotalTxBytes()
                       down.text = "${(r - rx) / 1024} KB/s"; up.text = "${(s - tx) / 1024} KB/s"
                       rx = r; tx = s; net.text = network(); measure()
+                      if (running && !busy && ++seconds % 30 == 0) watch()
+                      if (running) {
+                          if (since == 0L) { since = SystemClock.elapsedRealtime(); base = traffic() }
+                          val sec = (SystemClock.elapsedRealtime() - since) / 1000
+                          session.text = "⏱ %02d:%02d:%02d    📊 %.1f MB".format(sec / 3600, sec / 60 % 60, sec % 60, (traffic() - base) / 1048576.0)
+                      } else { since = 0L; session.text = "" }
                       ui.postDelayed(this, 1000)
                   }
               }
@@ -280,7 +339,12 @@ jobs:
                   super.onCreate(state)
                   requestPermissions(arrayOf("android.permission.READ_PHONE_STATE"), 1)
                   draw()
+                  say(t("برای شروع، لینک را در صفحه سرورها اضافه کنید", "Add your link on the Servers page"))
+                  ContextCompat.registerReceiver(this, receiver, IntentFilter(AppConfig.BROADCAST_ACTION_ACTIVITY), ContextCompat.RECEIVER_EXPORTED)
+                  MessageHelper.sendMsg2Service(this, AppConfig.MSG_REGISTER_CLIENT, "")
+                  if (state == null && prefs.getBoolean("auto", false)) ui.postDelayed({ if (!running) smartAgain() }, 2000)
               }
+              override fun onDestroy() { unregisterReceiver(receiver); super.onDestroy() }
               override fun onResume() {
                   super.onResume()
                   rx = TrafficStats.getTotalRxBytes(); tx = TrafficStats.getTotalTxBytes()
@@ -338,7 +402,163 @@ jobs:
                   score.text = if (all.isEmpty()) "—" else t("امتیاز شبکه: ", "Network score: ") + (all.average() * 100).toInt() + " / 100"
               }
 
-              private fun servers() = startActivity(Intent().setClassName(packageName, "__MAIN__"))
+              private var running = false
+              private var busy = false
+              private var seconds = 0
+              private var fails = 0
+              private var checking = false
+              private var pending: String? = null
+              private var since = 0L
+              private var base = 0L
+              private lateinit var session: TextView
+              private fun traffic() = TrafficStats.getTotalRxBytes() + TrafficStats.getTotalTxBytes()
+              private var pings = mapOf<String, Long>()
+              private lateinit var connect: Button
+              private lateinit var info: TextView
+              private lateinit var list: LinearLayout
+
+              private val receiver = object : BroadcastReceiver() {
+                  override fun onReceive(context: Context?, intent: Intent?) {
+                      when (intent?.getIntExtra("key", 0)) {
+                          AppConfig.MSG_STATE_RUNNING, AppConfig.MSG_STATE_START_SUCCESS -> { running = true; say(t("✅ متصل شد", "✅ Connected")) }
+                          AppConfig.MSG_STATE_NOT_RUNNING, AppConfig.MSG_STATE_STOP_SUCCESS -> { running = false; say(t("⭕ قطع", "⭕ Disconnected")) }
+                          AppConfig.MSG_STATE_START_FAILURE -> { running = false; say(t("❌ اتصال ناموفق بود", "❌ Connection failed")) }
+                      }
+                  }
+              }
+
+              private fun say(text: String) {
+                  info.text = text
+                  connect.text = if (busy) "⏳" else if (running) t("⏹\nقطع", "⏹\nStop") else t("⚡\nاتصال هوشمند", "⚡\nSmart connect")
+              }
+
+              private fun toggle() {
+                  if (busy) return
+                  if (running) { LauncherManager.stopService(this); return }
+                  val ask = VpnService.prepare(this)
+                  if (ask != null) startActivityForResult(ask, 7) else smartConnect()
+              }
+
+              override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+                  super.onActivityResult(requestCode, resultCode, data)
+                  if (requestCode == 7 && resultCode == RESULT_OK) smartConnect()
+                  if (requestCode == 8 && resultCode == RESULT_OK) pending?.let { start(it) }
+              }
+
+              private fun start(guid: String) {
+                  val wait = if (running) 1500L else 0L
+                  if (running) LauncherManager.stopService(this)
+                  fails = 0
+                  ui.postDelayed({ LauncherManager.startService(this, guid); fillList() }, wait)
+              }
+
+              private fun connectTo(guid: String) {
+                  val ask = VpnService.prepare(this)
+                  if (ask != null) { pending = guid; startActivityForResult(ask, 8) } else start(guid)
+              }
+
+              private fun smartAgain() {
+                  val ask = VpnService.prepare(this)
+                  if (ask != null) startActivityForResult(ask, 7) else smartConnect()
+              }
+
+              private fun delay(guid: String): Long = try {
+                  val config = CoreConfigManager.getV2rayConfig4Speedtest(applicationContext, guid)
+                  if (config.status) CoreNativeManager.measureOutboundDelay(config.content, SettingsManager.getDelayTestUrl()) else -1L
+              } catch (e: Exception) { -1L }
+
+              // two rounds per server: average delay plus a heavy penalty for each failure
+              private fun rank(): List<Pair<String, Long>> {
+                  CoreNativeManager.initCoreEnv(applicationContext)
+                  val pool = Executors.newFixedThreadPool(6)
+                  val all = MmkvManager.decodeAllServerList()
+                  var done = 0
+                  val jobs = all.map { guid ->
+                      guid to pool.submit<Long> {
+                          val good = listOf(delay(guid), delay(guid)).filter { it > 0 }
+                          ui.post { done++; info.text = t("🔎 تست سرورها ", "🔎 Testing ") + done + " / " + all.size }
+                          if (good.isEmpty()) -1L else good.average().toLong() + (2 - good.size) * 1000L
+                      }
+                  }
+                  val found = jobs.map { it.first to it.second.get() }
+                  pool.shutdown()
+                  return found
+              }
+
+              private fun smartConnect() {
+                  if (busy) return
+                  busy = true; say(t("🔄 به‌روزرسانی اشتراک…", "🔄 Updating subscription…"))
+                  thread {
+                      var best: Pair<String, Long>? = null
+                      try {
+                          try { AngConfigManager.updateConfigViaSubAll() } catch (e: Exception) { }
+                          val found = rank()
+                          pings = found.toMap()
+                          best = found.filter { it.second > 0 }.minByOrNull { it.second }
+                      } catch (e: Exception) { }
+                      ui.post {
+                          busy = false; fails = 0; fillList()
+                          val b = best
+                          if (b == null) say(t("هیچ سرور سالمی پیدا نشد. اول لینک اشتراک را اضافه کنید.", "No working server. Add a subscription link first."))
+                          else {
+                              start(b.first)
+                              say(t("🚀 در حال اتصال به ", "🚀 Connecting to ") + MmkvManager.decodeServerConfig(b.first)?.remarks + " · " + b.second + " ms")
+                          }
+                      }
+                  }
+              }
+
+              // while the app is open: two failed checks in a row switch to another server
+              private fun watch() {
+                  val guid = MmkvManager.getSelectServer() ?: return
+                  val online = getSystemService(ConnectivityManager::class.java).activeNetwork != null
+                  if (checking || !online) return
+                  checking = true
+                  thread {
+                      CoreNativeManager.initCoreEnv(applicationContext)
+                      val ok = delay(guid) > 0
+                      ui.post {
+                          checking = false
+                          fails = if (ok) 0 else fails + 1
+                          if (fails >= 2 && running && !busy) smartConnect()
+                      }
+                  }
+              }
+
+              private fun addLink(link: String) {
+                  if (link.isBlank() || busy) return
+                  busy = true; say(t("⬇️ دریافت کانفیگ‌ها…", "⬇️ Fetching configs…"))
+                  thread {
+                      try {
+                          val added = AngConfigManager.importBatchConfig(link.trim(), "", true)
+                          if (added.first <= 0 && added.second <= 0) AngConfigManager.updateConfigViaSubAll()
+                      } catch (e: Exception) { }
+                      ui.post {
+                          busy = false; fillList()
+                          say("📡 " + MmkvManager.decodeAllServerList().size + t(" سرور آماده است", " servers ready"))
+                      }
+                  }
+              }
+
+              private fun fillList() {
+                  list.removeAllViews()
+                  val selected = MmkvManager.getSelectServer()
+                  val sorted = MmkvManager.decodeAllServerList().sortedBy { pings[it]?.takeIf { p -> p > 0 } ?: Long.MAX_VALUE }
+                  sorted.take(100).forEach { guid ->
+                      val config = MmkvManager.decodeServerConfig(guid) ?: return@forEach
+                      val p = pings[guid]
+                      val mark = if (p == null) "⚪" else if (p < 0) "🔴" else if (p < 600) "🟢" else "🟡"
+                      val text = (if (guid == selected) "✓ " else "") + mark + " " + config.remarks + (if (p != null && p > 0) "  ·  $p ms" else "")
+                              list.add(btn(text) { connectTo(guid) }.apply {
+                          setOnLongClickListener {
+                              android.app.AlertDialog.Builder(this@HomeActivity).setMessage(t("این سرور حذف شود؟", "Delete this server?"))
+                                  .setPositiveButton(t("حذف", "Delete")) { _, _ -> MmkvManager.removeServer(guid); fillList() }
+                                  .setNegativeButton(t("لغو", "Cancel"), null).show()
+                              true
+                          }
+                      })
+                  }
+              }
 
               private fun draw() {
                   fa = prefs.getBoolean("fa", true)
@@ -346,9 +566,17 @@ jobs:
                   accent = Color.parseColor(themes[theme] ?: "#2DE6D7")
 
                   val home = column()
-                  home.add(Globe(this, accent).apply { setOnClickListener { servers() } }, dp(210))
-                  home.addView(btn(t("⚡\nاتصال", "⚡\nConnect"), true) { servers() }.apply { textSize = 22f; background = shape(accent, Color.WHITE, 90) },
-                      LinearLayout.LayoutParams(dp(160), dp(160)).apply { gravity = Gravity.CENTER_HORIZONTAL })
+                  home.add(Globe(this, accent).apply { setOnClickListener { toggle() } }, dp(150))
+                  connect = btn("", true) { toggle() }.apply { textSize = 20f; background = shape(accent, Color.WHITE, 90) }
+                  connect.elevation = dp(14).toFloat()
+                  home.add(FrameLayout(this).apply {
+                      addView(Halo(this@HomeActivity, accent), FrameLayout.LayoutParams(-1, -1))
+                      addView(connect, FrameLayout.LayoutParams(dp(160), dp(160), Gravity.CENTER))
+                  }, dp(230))
+                  info = txt("", 15f).apply { background = glass() }
+                  home.add(info)
+                  session = txt("", 15f, Color.LTGRAY)
+                  home.add(session)
                   val (speedRow, speeds) = tiles(t("⬇️ دانلود", "⬇️ Download"), t("⬆️ آپلود", "⬆️ Upload"))
                   down = speeds[0]; up = speeds[1]
                   home.add(speedRow)
@@ -410,7 +638,11 @@ jobs:
                       }.apply { background = shape(Color.argb(40, 255, 255, 255), Color.parseColor(hex), 30) }, dp(52))
                   }
                   settings.add(btn(t("English", "فارسی")) { prefs.edit().putBoolean("fa", !fa).apply(); redraw() }, dp(52))
-                  settings.add(btn(t("سرورها، اشتراک و DNS", "Servers, subscriptions and DNS"), true) { servers() }, dp(56))
+                  val auto = prefs.getBoolean("auto", false)
+                  settings.add(btn(t("🔌 اتصال خودکار: ", "🔌 Auto connect: ") + if (auto) t("روشن", "on") else t("خاموش", "off")) { prefs.edit().putBoolean("auto", !auto).apply(); redraw() }, dp(52))
+                  val dns = EditText(this).apply { setTextColor(Color.WHITE); background = glass(); setPadding(dp(12), dp(12), dp(12), dp(12)); setText(MmkvManager.decodeSettingsString(AppConfig.PREF_REMOTE_DNS) ?: "https://1.1.1.1/dns-query") }
+                  settings.add(txt("🌐 DNS", 15f)); settings.add(dns)
+                  settings.add(btn(t("💾 ذخیره DNS (اتصال دوباره)", "💾 Save DNS (reconnect)")) { MmkvManager.encodeSettings(AppConfig.PREF_REMOTE_DNS, dns.text.toString().trim()) }, dp(52))
 
                   val about = column()
                   about.add(txt("سازنده دوست دار ایران\nسید حسین موسوی مقدم\n۰۹۰۱۴۴۵۷۷۱۵\n\nخرید فیلتر شکن پرسرعت و بدون قطعی و قیمت مناسب در تلگرام پیام بدهید.", 17f).apply {
@@ -421,10 +653,27 @@ jobs:
                       catch (e: Exception) { Toast.makeText(this, "Telegram not found", Toast.LENGTH_SHORT).show() }
                   }, dp(56))
 
-                  val pages = listOf(home, speed, network, settings, about)
-                  val names = listOf(t("🏠 خانه", "🏠 Home"), t("🚀 تست سرعت", "🚀 Speed test"), t("📶 کیفیت شبکه", "📶 Network"), t("⚙️ تنظیمات", "⚙️ Settings"), t("ℹ️ درباره ما", "ℹ️ About"))
+                  val serversPage = column()
+                  val link = EditText(this).apply { hint = t("🔗 لینک اشتراک یا کانفیگ", "🔗 Subscription or config link"); setTextColor(Color.WHITE); setHintTextColor(Color.LTGRAY); background = glass(); setPadding(dp(12), dp(14), dp(12), dp(14)); setSingleLine() }
+                  serversPage.add(link)
+                  serversPage.add(btn(t("📋 چسباندن", "📋 Paste")) { link.setText(getSystemService(ClipboardManager::class.java).primaryClip?.getItemAt(0)?.coerceToText(this)?.toString() ?: "") }, dp(52))
+                  serversPage.add(btn(t("➕ افزودن", "➕ Add"), true) { addLink(link.text.toString()) }, dp(52))
+                  serversPage.add(btn(t("⚡ تست همه و اتصال به بهترین", "⚡ Test all and connect to best")) { if (!busy) { page = 0; redraw(); smartAgain() } }, dp(52))
+                  serversPage.add(btn(t("🧹 حذف سرورهای خراب", "🧹 Remove dead servers")) { if (!busy) { pings.filter { it.value < 0 && it.key != MmkvManager.getSelectServer() }.keys.forEach { MmkvManager.removeServer(it) }; fillList() } }, dp(52))
+                  serversPage.add(txt(t("برای حذف، روی سرور نگه دارید", "Long-press a server to delete it"), 12f, Color.LTGRAY))
+                  list = column()
+                  serversPage.add(list)
+                  fillList()
+                  val pages = listOf(home, serversPage, speed, network, settings, about)
+                  val names = listOf(t("🏠 خانه", "🏠 Home"), t("📡 سرورها", "📡 Servers"), t("🚀 تست سرعت", "🚀 Speed test"), t("📶 کیفیت شبکه", "📶 Network"), t("⚙️ تنظیمات", "⚙️ Settings"), t("ℹ️ درباره ما", "ℹ️ About"))
                   val body = FrameLayout(this)
+                  val icons = listOf("🏠", "📡", "🚀", "📶", "⚙️", "ℹ️")
                   pages.forEachIndexed { i, p ->
+                      val badge = txt(icons[i], 22f).apply { background = GradientDrawable(GradientDrawable.Orientation.TL_BR, intArrayOf(accent, Color.rgb(112, 70, 255))).apply { cornerRadius = dp(18).toFloat() }; elevation = dp(8).toFloat() }
+                      val header = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL; setPadding(0, dp(12), 0, 0) }
+                      header.addView(badge, LinearLayout.LayoutParams(dp(54), dp(54)))
+                      header.addView(txt(names[i].substringAfter(" "), 20f).apply { setTypeface(null, Typeface.BOLD) })
+                      p.addView(header, 0)
                       p.setPadding(dp(18), 0, dp(18), dp(24))
                       body.addView(ScrollView(this).apply { addView(p); visibility = if (i == page) View.VISIBLE else View.GONE })
                   }
@@ -438,6 +687,7 @@ jobs:
                       menu.add(btn(name) {
                           page = i; menu.visibility = View.GONE
                           for (k in pages.indices) body.getChildAt(k).visibility = if (k == i) View.VISIBLE else View.GONE
+                          body.getChildAt(i).apply { rotationY = 70f; alpha = 0f; animate().rotationY(0f).alpha(1f).setDuration(350).start() }
                       }, dp(54))
                   }
                   val bar = FrameLayout(this).apply {
@@ -458,13 +708,13 @@ jobs:
                   setContentView(FrameLayout(this).apply {
                       fitsSystemWindows = true
                       layoutDirection = if (fa) View.LAYOUT_DIRECTION_RTL else View.LAYOUT_DIRECTION_LTR
-                      background = GradientDrawable(GradientDrawable.Orientation.TL_BR, intArrayOf(Color.rgb(10, 16, 36), Color.rgb(40, 22, 74)))
+                      addView(Aurora(this@HomeActivity, accent), FrameLayout.LayoutParams(-1, -1))
                       addView(main)
                       addView(menu, FrameLayout.LayoutParams(dp(230), -1, Gravity.END))
                   })
               }
 
-              private fun redraw() { ui.removeCallbacks(tick); draw(); ui.postDelayed(tick, 1000) }
+              private fun redraw() { ui.removeCallbacks(tick); draw(); say(if (running) t("✅ متصل", "✅ Connected") else ""); ui.postDelayed(tick, 1000) }
 
               private fun open(path: String) =
                   (URL("https://speed.cloudflare.com/$path").openConnection() as HttpURLConnection).apply {
@@ -523,7 +773,7 @@ jobs:
           name = re.search(r'android:name="([^"]+)"', tag)[1]
           if name.startswith('.'): name = 'com.v2ray.ang' + name
           m = m.replace(tag, tag.replace('android.intent.category.LAUNCHER', 'android.intent.category.DEFAULT'))
-          new = ('<activity android:name="smartvpn.HomeActivity" android:icon="@drawable/smart_icon" android:roundIcon="@drawable/smart_icon" android:enableOnBackInvokedCallback="false" android:exported="true" android:label="SMART VPN PRO">'
+          new = ('<activity android:name="smartvpn.HomeActivity" android:icon="@drawable/smart_icon" android:roundIcon="@drawable/smart_icon" android:enableOnBackInvokedCallback="false" android:screenOrientation="portrait" android:exported="true" android:label="SMART VPN PRO">'
                  '<intent-filter><action android:name="android.intent.action.MAIN"/>'
                  '<category android:name="android.intent.category.LAUNCHER"/></intent-filter></activity>\n')
           m = m.replace('<application', '<uses-permission android:name="android.permission.READ_PHONE_STATE"/>\n<application', 1)
